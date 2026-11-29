@@ -111,7 +111,7 @@ export type PdfParserDeps = PdfExtractDeps;
 export function createPdfParser(deps: PdfExtractDeps = {}): MaterialParser {
   return {
     format: 'PDF',
-    parserVersion: 'pdfjs-5',
+    parserVersion: 'pdfjs-6',
     async parse(input: MaterialParserInput): Promise<ParseResult> {
       const outcome = await extractPdfPages(input.bytes, deps);
 

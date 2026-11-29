@@ -1,0 +1,7 @@
+target=/Users/bing/ielts-learning-os/prisma/dev.db
+phase0_sha256=42fb0d40bb84e1be07b3d517eb710c2e996bd7f1d74551dba12d6a918e67c389
+phase1_sha256=42fb0d40bb84e1be07b3d517eb710c2e996bd7f1d74551dba12d6a918e67c389
+matches_phase0=true
+database_migrations_run=0
+database_reset_run=0
+uploads_deleted=0

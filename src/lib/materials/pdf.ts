@@ -3,7 +3,7 @@
  *
  * 三条安全/稳定性约束，逐条对应 ADR-01 的「关键实现约束」：
  * 1. `isEvalSupported: false` —— 关掉 pdfjs 的字体 `eval` 通道（CVE-2024-4367 双保险）；
- * 2. `disableFontFace / useSystemFonts / useWorkerFetch: false` —— 不碰系统字体与网络；
+ * 2. `disableFontFace: true`、`useSystemFonts / useWorkerFetch: false` —— 不碰系统字体与网络；
  * 3. **不设 `GlobalWorkerOptions.workerSrc`** —— Node 下走 fake worker，不需要 worker 文件
  *    （设了反而会在打包环境里找不到 worker 脚本）。
  *
@@ -11,7 +11,7 @@
  * 不中断整篇（失败页会被记为「无可提取文本层」，符合 US-8 的降级预期）。
  */
 
-import type { PDFDocumentProxy } from 'pdfjs-dist/legacy/build/pdf.mjs';
+import type { PDFDocumentLoadingTask } from 'pdfjs-dist/legacy/build/pdf.mjs';
 
 /** 与 pdfjs 解耦的最小结构类型：便于单测注入假实现，不必 mock 整个模块。 */
 export interface PdfTextItemLike {
@@ -57,7 +57,7 @@ export function pdfDocumentOptions(bytes: Buffer): PdfDocumentOptions {
 
 /** pdfjs 模块的最小结构（动态 import 的返回形态）。 */
 interface PdfJsModule {
-  getDocument(params: PdfDocumentOptions): { promise: Promise<PDFDocumentProxy> };
+  getDocument(params: PdfDocumentOptions): PDFDocumentLoadingTask;
 }
 
 /**
@@ -68,6 +68,18 @@ interface PdfJsModule {
  */
 export async function loadPdfDocument(bytes: Buffer): Promise<PdfDocumentLike> {
   const pdfjs = (await import('pdfjs-dist/legacy/build/pdf.mjs')) as unknown as PdfJsModule;
-  const document = await pdfjs.getDocument(pdfDocumentOptions(bytes)).promise;
-  return document as unknown as PdfDocumentLike;
+  const loadingTask = pdfjs.getDocument(pdfDocumentOptions(bytes));
+  // PDF.js 6 将销毁生命周期移到 loading task；facade 保持调用方接口不变。
+  try {
+    const document = await loadingTask.promise;
+    return {
+      numPages: document.numPages,
+      getPage: async (pageNumber) =>
+        (await document.getPage(pageNumber)) as unknown as PdfPageLike,
+      destroy: () => loadingTask.destroy(),
+    };
+  } catch (error) {
+    await loadingTask.destroy().catch(() => undefined);
+    throw error;
+  }
 }

@@ -1,0 +1,28 @@
+ielts-learning-os@1.0.0 /Users/bing/ielts-learning-os
++-- autoprefixer@10.6.2
+| `-- postcss@8.5.34 deduped
++-- next@15.5.29 overridden
+| `-- postcss@8.5.34 deduped
++-- pdfjs-dist@6.5.438
++-- postcss@8.5.34
++-- prisma@6.16.2
+| `-- @prisma/config@6.16.2
+|   +-- deepmerge-ts@8.0.2 overridden
+|   `-- effect@3.22.5 overridden
++-- tailwindcss@3.4.19
+| +-- postcss-import@15.1.0
+| | `-- postcss@8.5.34 deduped
+| +-- postcss-js@4.1.0
+| | `-- postcss@8.5.34 deduped
+| +-- postcss-load-config@6.0.1
+| | `-- postcss@8.5.34 deduped
+| +-- postcss-nested@6.2.0
+| | `-- postcss@8.5.34 deduped
+| `-- postcss@8.5.34 deduped
+`-- vitest@4.1.12
+  +-- @vitest/mocker@4.1.12
+  | `-- vite@7.3.7 deduped
+  `-- vite@7.3.7 overridden
+    +-- postcss@8.5.34 deduped
+    `-- rollup@4.68.1 overridden
+

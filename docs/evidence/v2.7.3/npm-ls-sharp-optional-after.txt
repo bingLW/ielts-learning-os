@@ -1,0 +1,5 @@
+ielts-learning-os@1.0.0 /Users/bing/ielts-learning-os
++-- @emnapi/runtime@1.11.3 extraneous
+`-- @img/sharp-wasm32@0.35.5 extraneous
+  `-- @emnapi/runtime@1.11.3 deduped
+

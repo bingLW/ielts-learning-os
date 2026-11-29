@@ -1,0 +1,19 @@
+
+> ielts-learning-os@1.0.0 typecheck
+> tsc --noEmit
+
+
+> ielts-learning-os@1.0.0 typecheck:test
+> tsc -p tsconfig.test.json --noEmit
+
+
+> ielts-learning-os@1.0.0 typecheck:e2e
+> tsc -p tsconfig.e2e.json --noEmit
+
+
+> ielts-learning-os@1.0.0 lint
+> eslint . --max-warnings=0
+
+Environment variables loaded from .env
+Prisma schema loaded from prisma/schema.prisma
+The schema at prisma/schema.prisma is valid 🚀

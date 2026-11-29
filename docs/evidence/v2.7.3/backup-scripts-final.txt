@@ -1,0 +1,122 @@
+
+> ielts-learning-os@1.0.0 test:backup:scripts
+> node --test scripts/__tests__/backup-bundle.test.mjs
+
+TAP version 13
+# Subtest: 所有迁移脚本的 checksum-only 模式不读/写数据库
+ok 1 - 所有迁移脚本的 checksum-only 模式不读/写数据库
+  ---
+  duration_ms: 741.760958
+  type: 'test'
+  ...
+# Subtest: 本地附件路径规范化拒绝绝对路径、URI 与穿越，并忽略外部 URL
+ok 2 - 本地附件路径规范化拒绝绝对路径、URI 与穿越，并忽略外部 URL
+  ---
+  duration_ms: 0.518208
+  type: 'test'
+  ...
+# Subtest: createBundle 在 uploads 缺失时失败且不发布产物
+ok 3 - createBundle 在 uploads 缺失时失败且不发布产物
+  ---
+  duration_ms: 788.72075
+  type: 'test'
+  ...
+# Subtest: 合法空 uploads 被明确记录并能恢复到空目录
+ok 4 - 合法空 uploads 被明确记录并能恢复到空目录
+  ---
+  duration_ms: 3409.581042
+  type: 'test'
+  ...
+# Subtest: createBundle 拒绝数据库引用但 uploads 中缺失的文件
+ok 5 - createBundle 拒绝数据库引用但 uploads 中缺失的文件
+  ---
+  duration_ms: 1618.615208
+  type: 'test'
+  ...
+# Subtest: createBundle 拒绝业务引用大小不一致
+ok 6 - createBundle 拒绝业务引用大小不一致
+  ---
+  duration_ms: 1674.567584
+  type: 'test'
+  ...
+# Subtest: createBundle 拒绝业务引用 sha256 不符
+ok 7 - createBundle 拒绝业务引用 sha256 不符
+  ---
+  duration_ms: 1488.876916
+  type: 'test'
+  ...
+# Subtest: 六类业务引用、外部 URL 与孤儿报告可共存
+ok 8 - 六类业务引用、外部 URL 与孤儿报告可共存
+  ---
+  duration_ms: 3357.077125
+  type: 'test'
+  ...
+# Subtest: createBundle 在缺少必需表 AudioAsset 时失败
+ok 9 - createBundle 在缺少必需表 AudioAsset 时失败
+  ---
+  duration_ms: 1425.902542
+  type: 'test'
+  ...
+# Subtest: createBundle 在缺少必需表 RecordingAsset 时失败
+ok 10 - createBundle 在缺少必需表 RecordingAsset 时失败
+  ---
+  duration_ms: 1469.4315
+  type: 'test'
+  ...
+# Subtest: createBundle 在缺少必需表 DiagnosticAsset 时失败
+ok 11 - createBundle 在缺少必需表 DiagnosticAsset 时失败
+  ---
+  duration_ms: 1456.535166
+  type: 'test'
+  ...
+# Subtest: createBundle 在缺少必需表 MaterialAsset 时失败
+ok 12 - createBundle 在缺少必需表 MaterialAsset 时失败
+  ---
+  duration_ms: 1517.359916
+  type: 'test'
+  ...
+# Subtest: createBundle 在缺少必需表 EvidenceAttachment 时失败
+ok 13 - createBundle 在缺少必需表 EvidenceAttachment 时失败
+  ---
+  duration_ms: 1704.619125
+  type: 'test'
+  ...
+# Subtest: createBundle 在缺少必需表 LearningOutput 时失败
+ok 14 - createBundle 在缺少必需表 LearningOutput 时失败
+  ---
+  duration_ms: 1563.412416
+  type: 'test'
+  ...
+# Subtest: createBundle 在必需附件路径列缺失时失败
+ok 15 - createBundle 在必需附件路径列缺失时失败
+  ---
+  duration_ms: 1612.475291
+  type: 'test'
+  ...
+# Subtest: createBundle 在迁移账本缺行时拒绝发布
+ok 16 - createBundle 在迁移账本缺行时拒绝发布
+  ---
+  duration_ms: 1895.742667
+  type: 'test'
+  ...
+# Subtest: createBundle 拒绝非空但不是 sha256 的业务 checksum
+ok 17 - createBundle 拒绝非空但不是 sha256 的业务 checksum
+  ---
+  duration_ms: 1791.371541
+  type: 'test'
+  ...
+# Subtest: createBundle 拒绝格式合法但非权威的 AppMigration checksum
+ok 18 - createBundle 拒绝格式合法但非权威的 AppMigration checksum
+  ---
+  duration_ms: 1492.455791
+  type: 'test'
+  ...
+1..18
+# tests 18
+# suites 0
+# pass 18
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 29112.537666
