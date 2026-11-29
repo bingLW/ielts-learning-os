@@ -24,6 +24,7 @@ import { ensureRetestChain } from '@/lib/retestSchedule';
 import {
   appendTaskFromCandidateInTransaction,
   BudgetGateError,
+  DiagnosticGateError,
 } from '@/lib/services/planWrite';
 import { fail, failValidation, ok } from '@/lib/result';
 import {
@@ -186,7 +187,9 @@ export async function addRetestToPlanAction(
     revalidateRetestPages();
     return ok({ planTaskId: result.planTaskId });
   } catch (error) {
-    if (error instanceof BudgetGateError) return fail('PRECONDITION', error.message);
+    if (error instanceof BudgetGateError || error instanceof DiagnosticGateError) {
+      return fail('PRECONDITION', error.message);
+    }
     if (
       typeof error === 'object' && error !== null && 'code' in error
       && ['P2002', 'P2028'].includes((error as { code?: unknown }).code as string)

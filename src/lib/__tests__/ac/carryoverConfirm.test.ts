@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Prisma } from '@prisma/client';
 import { createTestDb } from '@/lib/__tests__/helpers/testDb';
+import { createDiagnosticBaselineFixture } from '@/lib/__tests__/helpers/diagnosticBaseline';
 
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn(), revalidateTag: vi.fn() }));
 
@@ -10,7 +11,6 @@ const { generatePlanPreviewAction, confirmPlanVersionAction } = await import('@/
 const AS_OF = '2026-11-25';
 const STAGE_ID = 'stage-carryover-confirm';
 const INPUT = { purpose: 'GENERATE' as const, asOfDate: AS_OF, horizonDays: 1, stageId: STAGE_ID };
-const CARRYOVER_IDS = ['carry-promote', 'carry-demote', 'carry-backlog', 'carry-abandon'];
 
 interface TaskSeed {
   id: string;
@@ -50,6 +50,18 @@ async function createTask(seed: TaskSeed) {
 
 async function seedCarryover() {
   await createTask({ id: 'carry-promote', planDate: '2026-11-23', plannedMinutes: 30, actualMinutes: 20, priority: 'P0' });
+  await prisma.studySession.create({
+    data: {
+      taskId: 'carry-promote',
+      startedAt: new Date('2026-11-23T01:00:00Z'),
+      endedAt: new Date('2026-11-23T01:20:00Z'),
+      activeMinutes: 20,
+      terminatedReason: 'COMPLETED',
+      sessionDate: '2026-11-23',
+      skill: 'LISTENING',
+      daySplits: { create: [{ date: '2026-11-23', minutes: 20 }] },
+    },
+  });
   await createTask({ id: 'carry-demote', planDate: '2026-11-20', plannedMinutes: 5, priority: 'P0' });
   await createTask({ id: 'carry-backlog', planDate: '2026-11-24', plannedMinutes: 10, priority: 'P1', splittable: false });
   await createTask({ id: 'carry-abandon', planDate: '2026-11-24', plannedMinutes: 10, priority: 'P3', movedCount: 2 });
@@ -67,6 +79,7 @@ function confirmInput(value: Awaited<ReturnType<typeof preview>>) {
 }
 
 beforeAll(async () => {
+  await createDiagnosticBaselineFixture(prisma, { active: true });
   await prisma.stage.create({
     data: { id: STAGE_ID, code: 'S3_B1_IELTS', nameZh: '滚存确认测试', estDaysMin: 30, status: 'ACTIVE', profileCode: 'B1_B2' },
   });
@@ -176,9 +189,10 @@ describe('v2.7.1 阶段 C：GENERATE carryover action', () => {
     expect((await prisma.planTask.findUniqueOrThrow({ where: { id: 'carry-promote' } })).movedCount).toBe(1);
   });
 
-  it('任务快照 20 分钟、有效会话 30 分钟时，预览与确认都只滚存剩余 30 分钟', async () => {
+  it('任务快照 20 分钟、DaySplit 30 分钟时，预览与确认都只滚存剩余 30 分钟', async () => {
     await seedCarryover();
     await prisma.planTask.update({ where: { id: 'carry-promote' }, data: { plannedMinutes: 60 } });
+    await prisma.studySession.deleteMany();
     await prisma.studySession.create({
       data: {
         taskId: 'carry-promote',
@@ -188,6 +202,7 @@ describe('v2.7.1 阶段 C：GENERATE carryover action', () => {
         terminatedReason: 'COMPLETED',
         sessionDate: '2026-11-23',
         skill: 'LISTENING',
+        daySplits: { create: [{ date: '2026-11-23', minutes: 30 }] },
       },
     });
     const generated = await generatePlanPreviewAction({ ...INPUT, budgetOverrideMinutes: 200 });

@@ -3,13 +3,18 @@ import { MODULE_META } from '@/lib/constants';
 import {
   carryoverPolicy,
   carryoverTaskFingerprint,
+  BACKLOG_ROTATION_DAYS,
   type CarryoverDecisionView,
   type CarryoverPreview,
   type CarryoverResult,
   type OverdueTask,
 } from '@/lib/domain/carryover';
+import { assertBudgetMinutes } from '@/lib/domain/budget';
 import { prisma } from '@/lib/prisma';
-import { ok } from '@/lib/result';
+import { getEffectiveBudget } from '@/lib/queries/budget';
+import { assertDiagnosticGate } from '@/lib/services/diagnosticGate';
+import { diffDays } from '@/lib/date';
+import { fail, ok } from '@/lib/result';
 import type { ActionResult, ModuleId, TaskPriority, TaskStatus } from '@/lib/types';
 
 type DbClient = typeof prisma | Prisma.TransactionClient;
@@ -18,6 +23,12 @@ export interface ApplyCarryoverInput {
   targetDate: string;
   decisions: CarryoverResult['decisions'];
   expectedFingerprint: string;
+  /** 预览所基于的已确认基线；变更后必须重新预览。 */
+  expectedBaselineReportId?: string;
+  /** 确认时重新解析并校验；显式预览覆盖预算时必须原样传入。 */
+  budgetMinutes?: number;
+  /** 独立确认入口的幂等键；Planner 确认由外层 PlanVersion 统一承担。 */
+  idempotencyKey?: string;
 }
 
 export interface CarryoverApplyResult {
@@ -36,6 +47,13 @@ export class CarryoverConflictError extends Error {
   }
 }
 
+export class CarryoverGateError extends Error {
+  constructor(readonly code: 'PRECONDITION' | 'CONFLICT', message: string) {
+    super(message);
+    this.name = 'CarryoverGateError';
+  }
+}
+
 export async function effectiveActualMinutesByTask(
   tasks: readonly PlanTask[],
   db: DbClient = prisma,
@@ -43,22 +61,28 @@ export async function effectiveActualMinutesByTask(
   const result = new Map<string, number>();
   if (tasks.length === 0) return result;
 
-  const sessions = await db.studySession.findMany({
-    where: {
-      taskId: { in: tasks.map((task) => task.id) },
-      terminatedReason: { notIn: ['ABANDONED', 'TIMEOUT'] },
-    },
-    select: { taskId: true, sessionDate: true, activeMinutes: true },
-  });
   const planDateByTask = new Map(tasks.map((task) => [task.id, task.planDate]));
-  for (const session of sessions) {
-    if (!session.taskId) continue;
-    const planDate = planDateByTask.get(session.taskId);
-    if (!planDate || session.sessionDate < planDate) continue;
-    result.set(session.taskId, (result.get(session.taskId) ?? 0) + Math.max(0, session.activeMinutes));
-  }
-  for (const task of tasks) {
-    result.set(task.id, Math.max(Math.max(0, task.actualMinutes), result.get(task.id) ?? 0));
+  const earliestPlanDate = tasks.reduce(
+    (earliest, task) => task.planDate < earliest ? task.planDate : earliest,
+    tasks[0].planDate,
+  );
+  const splits = await db.studySessionDaySplit.findMany({
+    where: {
+      session: {
+        taskId: { in: tasks.map((task) => task.id) },
+        terminatedReason: { notIn: ['ABANDONED', 'TIMEOUT'] },
+      },
+      date: { gte: earliestPlanDate },
+    },
+    select: { date: true, minutes: true, session: { select: { taskId: true } } },
+  });
+  for (const task of tasks) result.set(task.id, 0);
+  for (const split of splits) {
+    const taskId = split.session.taskId;
+    if (!taskId) continue;
+    const planDate = planDateByTask.get(taskId);
+    if (!planDate || split.date < planDate) continue;
+    result.set(taskId, (result.get(taskId) ?? 0) + Math.max(0, split.minutes));
   }
   return result;
 }
@@ -70,7 +94,7 @@ export async function loadOverdueTasks(
   const rows = await db.planTask.findMany({
     where: {
       planDate: { lt: asOfDate },
-      status: { in: ['TODO', 'IN_PROGRESS', 'MISSED'] },
+      status: { in: ['TODO', 'IN_PROGRESS', 'MISSED', 'DEFERRED'] },
       timerStatus: 'IDLE',
     },
     orderBy: [{ planDate: 'asc' }, { id: 'asc' }],
@@ -80,6 +104,7 @@ export async function loadOverdueTasks(
   const recordedByTask = await effectiveActualMinutesByTask(rows, db);
 
   return rows.flatMap((row) => {
+    if (row.status === 'DEFERRED' && diffDays(row.planDate, asOfDate) < BACKLOG_ROTATION_DAYS) return [];
     const actualMinutes = recordedByTask.get(row.id) ?? 0;
     if (actualMinutes >= row.plannedMinutes) return [];
     return [{
@@ -106,8 +131,14 @@ export async function loadOverdueTasks(
 export async function previewCarryover(
   asOfDate: string,
   budgetMinutes: number,
+  db: DbClient = prisma,
 ): Promise<CarryoverPreview> {
-  const overdue = await loadOverdueTasks(asOfDate);
+  const baseline = await db.placementReport.findFirst({
+    where: { status: 'ACTIVE_BASELINE', confirmedAt: { not: null } },
+    orderBy: { createdAt: 'desc' },
+    select: { id: true },
+  });
+  const overdue = await loadOverdueTasks(asOfDate, db);
   const result = carryoverPolicy({ asOfDate, overdue, budgetMinutes });
   const byId = new Map(overdue.map((task) => [task.taskId, task]));
   const decisions: CarryoverDecisionView[] = result.decisions.map((decision) => {
@@ -146,6 +177,7 @@ export async function previewCarryover(
   return {
     asOfDate,
     budgetMinutes,
+    baselineReportId: baseline?.id ?? null,
     fingerprint: carryoverTaskFingerprint(overdue),
     decisions,
     promotedCount: result.promotedCount,
@@ -161,8 +193,23 @@ export async function applyCarryoverInTransaction(
   tx: Prisma.TransactionClient,
   input: ApplyCarryoverInput,
 ): Promise<CarryoverApplyResult> {
+  const gate = await assertDiagnosticGate(tx, input.expectedBaselineReportId);
+  if (!gate.ok) {
+    throw new CarryoverGateError(gate.code === 'CONFLICT' ? 'CONFLICT' : 'PRECONDITION', gate.error);
+  }
   const current = await loadOverdueTasks(input.targetDate, tx);
   if (carryoverTaskFingerprint(current) !== input.expectedFingerprint) {
+    throw new CarryoverConflictError();
+  }
+  const budgetMinutes = input.budgetMinutes === undefined
+    ? (await getEffectiveBudget(input.targetDate, tx)).minutes
+    : input.budgetMinutes;
+  assertBudgetMinutes(budgetMinutes);
+  const expected = carryoverPolicy({ asOfDate: input.targetDate, overdue: current, budgetMinutes }).decisions;
+  const canonical = (rows: CarryoverResult['decisions']) => [...rows]
+    .sort((a, b) => a.taskId.localeCompare(b.taskId))
+    .map(({ taskId, verdict, overdueDays }) => ({ taskId, verdict, overdueDays }));
+  if (JSON.stringify(canonical(expected)) !== JSON.stringify(canonical(input.decisions))) {
     throw new CarryoverConflictError();
   }
   const currentById = new Map(current.map((task) => [task.taskId, task]));
@@ -261,8 +308,54 @@ export async function applyCarryoverInTransaction(
 export async function applyCarryover(
   input: ApplyCarryoverInput,
 ): Promise<ActionResult<CarryoverApplyResult>> {
-  const result = await prisma.$transaction((tx) => applyCarryoverInTransaction(tx, input));
-  return ok(result);
+  const gate = await assertDiagnosticGate(prisma, input.expectedBaselineReportId);
+  if (!gate.ok) return fail(gate.code, gate.error);
+  if (!input.idempotencyKey) {
+    try {
+      const result = await prisma.$transaction((tx) => applyCarryoverInTransaction(tx, input));
+      return ok(result);
+    } catch (error) {
+      if (error instanceof CarryoverConflictError) return fail('CONFLICT', error.message);
+      if (error instanceof CarryoverGateError) return fail(error.code, error.message);
+      throw error;
+    }
+  }
+  try {
+    const result = await prisma.$transaction(async (tx) => {
+      const existing = await tx.planVersion.findUnique({
+        where: { idempotencyKey: input.idempotencyKey },
+        select: { afterSnapshot: true },
+      });
+      if (existing) {
+        const saved = JSON.parse(existing.afterSnapshot ?? '{}') as { carryover?: CarryoverApplyResult };
+        if (!saved.carryover) throw new CarryoverConflictError();
+        return saved.carryover;
+      }
+      const applied = await applyCarryoverInTransaction(tx, input);
+      const last = await tx.planVersion.findFirst({
+        where: { planDate: input.targetDate }, orderBy: { version: 'desc' }, select: { version: true },
+      });
+      await tx.planVersion.create({
+        data: {
+          planDate: input.targetDate,
+          version: (last?.version ?? 0) + 1,
+          changeSource: 'MANUAL_ADJUST',
+          reason: 'Carryover 四策略确认',
+          budgetMinutes: input.budgetMinutes ?? 0,
+          beforeSnapshot: JSON.stringify({ fingerprint: input.expectedFingerprint }),
+          afterSnapshot: JSON.stringify({ carryover: applied }),
+          idempotencyKey: input.idempotencyKey,
+          layer: 'DAY',
+        },
+      });
+      return applied;
+    });
+    return ok(result);
+  } catch (error) {
+    if (error instanceof CarryoverConflictError) return fail('CONFLICT', error.message);
+    if (error instanceof CarryoverGateError) return fail(error.code, error.message);
+    throw error;
+  }
 }
 
 export function carryoverModuleLabel(module: string): string {

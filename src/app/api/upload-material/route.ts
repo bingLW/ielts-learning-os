@@ -15,6 +15,7 @@
 import { NextResponse } from 'next/server';
 import { MATERIAL_LIMITS } from '@/lib/constants';
 import { finalizeMaterialUpload, isOversizeFailure } from '@/lib/materials/upload';
+import { readBoundedFormData, UploadRequestError } from '@/lib/services/uploadRequest';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
@@ -39,9 +40,15 @@ export async function POST(request: Request): Promise<NextResponse> {
 
   let formData: FormData;
   try {
-    formData = await request.formData();
-  } catch {
-    return NextResponse.json({ ok: false, code: 'VALIDATION', error: '请求不是合法的表单数据' }, { status: 400 });
+    formData = await readBoundedFormData(request, MATERIAL_LIMITS.maxFileBytes + MULTIPART_OVERHEAD_BYTES);
+  } catch (error) {
+    if (error instanceof UploadRequestError) {
+      return NextResponse.json(
+        { ok: false, code: 'VALIDATION', error: error.message },
+        { status: error.status },
+      );
+    }
+    return NextResponse.json({ ok: false, code: 'INTERNAL', error: '上传请求解析失败' }, { status: 500 });
   }
 
   const result = await finalizeMaterialUpload(formData);

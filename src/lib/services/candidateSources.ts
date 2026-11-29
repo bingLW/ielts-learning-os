@@ -20,6 +20,7 @@
  *    位置的任务"，而没人能从结果里看出它是脏数据。
  */
 
+import type { Prisma } from '@prisma/client';
 import {
   CANDIDATE_DEFAULT_MINUTES,
   CANDIDATE_FALLBACK_MINUTES,
@@ -83,6 +84,8 @@ export interface CollectCandidatesInput {
   asOfDate: string;
   /** 缺口（缺省空数组）。只有 `kind='UNCERTAINTY'` 会产出 `PROBE`。 */
   gaps?: readonly CandidateGap[];
+  /** 规划确认事务内复用同一连接；缺省使用全局客户端。 */
+  db?: Prisma.TransactionClient;
 }
 
 /** 一条没能入池的源行及原因（UI 空态与审计都用它）。 */
@@ -469,13 +472,14 @@ export async function collectReviewCandidates(
   input: CollectCandidatesInput,
   sink: SkipSink = NOOP_SINK,
 ): Promise<TaskCandidateDraft[]> {
-  const rows: ReviewRow[] = await prisma.reviewTask.findMany({
+  const db = input.db ?? prisma;
+  const rows: ReviewRow[] = await db.reviewTask.findMany({
     where: { status: 'PENDING', dueDate: { lte: input.asOfDate } },
     orderBy: [{ dueDate: 'asc' }, { id: 'asc' }],
   });
   const mistakeIds = rows.filter((row) => row.targetType === 'MISTAKE').map((row) => row.targetId);
   const mistakes = mistakeIds.length > 0
-    ? await prisma.mistake.findMany({
+    ? await db.mistake.findMany({
         where: { id: { in: mistakeIds } },
         select: { id: true, studyRecordId: true, studyRecord: { select: { skill: true } } },
       })
@@ -534,7 +538,8 @@ export async function collectRetestCandidates(
   input: CollectCandidatesInput,
   sink: SkipSink = NOOP_SINK,
 ): Promise<TaskCandidateDraft[]> {
-  const rows: RetestRow[] = await prisma.retestSchedule.findMany({
+  const db = input.db ?? prisma;
+  const rows: RetestRow[] = await db.retestSchedule.findMany({
     where: { status: 'PENDING', dueDate: { lte: input.asOfDate }, planTaskId: null },
     orderBy: [{ dueDate: 'asc' }, { id: 'asc' }],
     include: { parent: { select: { id: true, skill: true } } },
@@ -583,9 +588,10 @@ export async function collectProbeCandidates(
   input: CollectCandidatesInput,
   sink: SkipSink = NOOP_SINK,
 ): Promise<TaskCandidateDraft[]> {
+  const db = input.db ?? prisma;
   const gaps = (input.gaps ?? []).filter((gap) => gap.kind === 'UNCERTAINTY');
   if (gaps.length === 0) return [];
-  const itemIdsByKey = await diagnosticItemIdsByKey();
+  const itemIdsByKey = await diagnosticItemIdsByKey(db);
   return gaps.flatMap((gap) => {
     const draft = probeDraftOf(gap, itemIdsByKey, sink);
     return draft ? [draft] : [];
@@ -593,8 +599,10 @@ export async function collectProbeCandidates(
 }
 
 /** `skill|subskill` → 可用诊断题 id。一次查回建索引：逐缺口查会变 N+1。 */
-async function diagnosticItemIdsByKey(): Promise<Map<string, string[]>> {
-  const items = await prisma.diagnosticItem.findMany({
+async function diagnosticItemIdsByKey(
+  db: typeof prisma | Prisma.TransactionClient,
+): Promise<Map<string, string[]>> {
+  const items = await db.diagnosticItem.findMany({
     where: { active: true, validationStatus: 'VERIFIED' },
     select: { id: true, skill: true, subskill: true },
   });
@@ -642,9 +650,10 @@ export async function collectVocabCandidates(
   input: CollectCandidatesInput,
   sink: SkipSink = NOOP_SINK,
 ): Promise<TaskCandidateDraft[]> {
+  const db = input.db ?? prisma;
   // 刻意**不**在 `where` 里写 `planTaskId: null`：`@@unique([assignmentDate])` 保证
   // 一个日期最多一行，多取一行不花钱，而这样"已排过"才有分支可写、才能报出原因。
-  const rows: VocabRow[] = await prisma.vocabularyAssignment.findMany({
+  const rows: VocabRow[] = await db.vocabularyAssignment.findMany({
     where: { assignmentDate: input.asOfDate, status: 'PLANNED' },
     orderBy: [{ assignmentDate: 'asc' }, { id: 'asc' }],
   });
@@ -686,22 +695,23 @@ function vocabDraftOf(row: VocabRow, sink: SkipSink): TaskCandidateDraft | null 
  */
 export async function collectMaterialCandidates(
   // 材料候选不受日期限制（草案存在即可排），`input` 只为统一签名而保留
-  _input: CollectCandidatesInput,
+  input: CollectCandidatesInput,
   sink: SkipSink = NOOP_SINK,
 ): Promise<TaskCandidateDraft[]> {
-  const packItems = await prisma.materialPackItem.findMany({
+  const db = input.db ?? prisma;
+  const packItems = await db.materialPackItem.findMany({
     where: { pack: { material: { status: { in: ['ready', 'partial'] } } } },
     // 需要 `materialId`：判断"这条包条目有没有草案"时，另一种提案形态（单材料直出、
     // `TaskProposal.packId IS NULL`）只能按材料认，按包认永远查不到（见下方注释）
     select: { id: true, pack: { select: { id: true, materialId: true } } },
   });
-  const proposals: ProposalRow[] = await prisma.taskProposalItem.findMany({
+  const proposals: ProposalRow[] = await db.taskProposalItem.findMany({
     where: { proposal: { status: 'draft' } },
     orderBy: [{ proposalId: 'asc' }, { id: 'asc' }],
     include: { proposal: { select: { packId: true, materialId: true } } },
   });
   reportUnproposedPackItems(packItems, proposals, sink);
-  const approvedIds = await approvedExerciseIdsOf(proposals);
+  const approvedIds = await approvedExerciseIdsOf(proposals, db);
   return proposals.flatMap((row) => {
     const draft = materialDraftOf(row, approvedIds, sink);
     return draft ? [draft] : [];
@@ -742,10 +752,13 @@ function reportUnproposedPackItems(
   }
 }
 
-async function approvedExerciseIdsOf(proposals: readonly ProposalRow[]): Promise<Set<string>> {
+async function approvedExerciseIdsOf(
+  proposals: readonly ProposalRow[],
+  db: typeof prisma | Prisma.TransactionClient,
+): Promise<Set<string>> {
   const exerciseIds = proposals.flatMap(parseExerciseIds);
   if (exerciseIds.length === 0) return new Set();
-  const rows = await prisma.generatedExercise.findMany({
+  const rows = await db.generatedExercise.findMany({
     where: { id: { in: exerciseIds }, reviewStatus: 'approved' },
     select: { id: true },
   });
@@ -818,14 +831,15 @@ function materialAxesOf(module: string, targetSkill: string): Axes | null {
  */
 export async function collectQuestionCandidates(
   // 题库候选不受日期限制（题在库里就能练），`input` 只为统一签名而保留
-  _input: CollectCandidatesInput,
+  input: CollectCandidatesInput,
   sink: SkipSink = NOOP_SINK,
 ): Promise<TaskCandidateDraft[]> {
-  const items: DiagnosticRow[] = await prisma.diagnosticItem.findMany({
+  const db = input.db ?? prisma;
+  const items: DiagnosticRow[] = await db.diagnosticItem.findMany({
     where: { active: true, validationStatus: 'VERIFIED' },
     orderBy: [{ skill: 'asc' }, { sortOrder: 'asc' }, { id: 'asc' }],
   });
-  const exercises: ExerciseRow[] = await prisma.generatedExercise.findMany({
+  const exercises: ExerciseRow[] = await db.generatedExercise.findMany({
     where: { reviewStatus: 'approved', retiredAt: null },
     orderBy: [{ type: 'asc' }, { id: 'asc' }],
   });
@@ -945,15 +959,16 @@ function questionMinutesOf(
  */
 export async function collectLabCandidates(
   // 听说候选不受日期限制（练习存在即可排），`input` 只为统一签名而保留
-  _input: CollectCandidatesInput,
+  input: CollectCandidatesInput,
   sink: SkipSink = NOOP_SINK,
 ): Promise<TaskCandidateDraft[]> {
-  const listening: ListeningRow[] = await prisma.listeningExercise.findMany({
+  const db = input.db ?? prisma;
+  const listening: ListeningRow[] = await db.listeningExercise.findMany({
     where: { audioAsset: { deletedAt: null } },
     orderBy: [{ mode: 'asc' }, { id: 'asc' }],
   });
-  const confirmed = await confirmedAudioAssetIds(listening);
-  const prompts: SpeakingRow[] = await prisma.speakingPrompt.findMany({
+  const confirmed = await confirmedAudioAssetIds(listening, db);
+  const prompts: SpeakingRow[] = await db.speakingPrompt.findMany({
     where: { active: true },
     orderBy: [{ taskType: 'asc' }, { id: 'asc' }],
   });
@@ -970,9 +985,12 @@ export async function collectLabCandidates(
 }
 
 /** 这批音频里哪些已经有 `CONFIRMED` 转写。 */
-async function confirmedAudioAssetIds(listening: readonly ListeningRow[]): Promise<Set<string>> {
+async function confirmedAudioAssetIds(
+  listening: readonly ListeningRow[],
+  db: typeof prisma | Prisma.TransactionClient,
+): Promise<Set<string>> {
   if (listening.length === 0) return new Set();
-  const rows = await prisma.transcript.findMany({
+  const rows = await db.transcript.findMany({
     where: { audioAssetId: { in: listening.map((row) => row.audioAssetId) }, status: 'CONFIRMED' },
     select: { audioAssetId: true },
   });
@@ -1047,7 +1065,9 @@ export async function collectEgiuCandidates(
   // 本来源当前没有"行存在但不可入池"的分支（过滤全在 `where` 上），签名保持一致即可
   sink: SkipSink = NOOP_SINK,
 ): Promise<TaskCandidateDraft[]> {
-  const lessons: EgiuRow[] = await prisma.egiuLesson.findMany({
+  void sink;
+  const db = input.db ?? prisma;
+  const lessons: EgiuRow[] = await db.egiuLesson.findMany({
     where: {
       archivedAt: null,
       currentColor: { not: 'GREEN' },
@@ -1056,8 +1076,8 @@ export async function collectEgiuCandidates(
     orderBy: [{ nextReviewDate: 'asc' }, { id: 'asc' }],
   });
   if (lessons.length === 0) return [];
-  const intervalByLesson = await intervalByLessonOf(lessons);
-  const requiresByLesson = await previousUnitsOf(lessons);
+  const intervalByLesson = await intervalByLessonOf(lessons, db);
+  const requiresByLesson = await previousUnitsOf(lessons, db);
   return lessons.flatMap((row) => {
     const draft = egiuDraftOf(row, intervalByLesson, requiresByLesson);
     return draft ? [draft] : [];
@@ -1065,8 +1085,11 @@ export async function collectEgiuCandidates(
 }
 
 /** `targetId` → 最早到期那条 pending 复习点的 `intervalCode`。 */
-async function intervalByLessonOf(lessons: readonly EgiuRow[]): Promise<Map<string, string>> {
-  const points = await prisma.reviewTask.findMany({
+async function intervalByLessonOf(
+  lessons: readonly EgiuRow[],
+  db: typeof prisma | Prisma.TransactionClient,
+): Promise<Map<string, string>> {
+  const points = await db.reviewTask.findMany({
     where: { targetType: 'EGIU_LESSON', targetId: { in: lessons.map((row) => row.id) }, status: 'PENDING' },
     select: { targetId: true, intervalCode: true },
     orderBy: [{ dueDate: 'asc' }, { id: 'asc' }],
@@ -1107,10 +1130,13 @@ function egiuDraftOf(
  * 只对挂了 `resourceId` 的单元有意义：没挂资源的单元之间没有声明的先后关系，
  * 硬按 `unitNo` 排序会把不相干的两本书串起来。
  */
-async function previousUnitsOf(lessons: readonly EgiuRow[]): Promise<Map<string, string>> {
+async function previousUnitsOf(
+  lessons: readonly EgiuRow[],
+  db: typeof prisma | Prisma.TransactionClient,
+): Promise<Map<string, string>> {
   const resourceIds = [...new Set(lessons.flatMap((row) => (row.resourceId ? [row.resourceId] : [])))];
   if (resourceIds.length === 0) return new Map();
-  const siblings = await prisma.egiuLesson.findMany({
+  const siblings = await db.egiuLesson.findMany({
     where: { resourceId: { in: resourceIds } },
     select: { id: true, resourceId: true, unitNo: true },
   });

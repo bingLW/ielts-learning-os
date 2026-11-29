@@ -10,7 +10,16 @@ import { revalidatePath } from 'next/cache';
 import { MODULE_META, MODULE_TO_PRIMARY, MODULE_TRACK } from '@/lib/constants';
 import { businessToday } from '@/lib/businessTime';
 import { prisma } from '@/lib/prisma';
-import { appendTaskFromCandidate, updatePlanTask } from '@/lib/services/planWrite';
+import {
+  appendTaskFromCandidate,
+  BudgetGateError,
+  deletePlanTaskInTransaction,
+  DiagnosticGateError,
+  isPlanMaintenanceConflictError,
+  PlanMaintenanceError,
+  reorderPlanTasksInTransaction,
+  updatePlanTask,
+} from '@/lib/services/planWrite';
 import { fail, failValidation, ok } from '@/lib/result';
 import {
   createPlanTaskSchema,
@@ -103,22 +112,20 @@ export async function reorderPlanTasksAction(raw: unknown): Promise<ActionResult
   if (!parsed.success) return failValidation(parsed.error);
 
   const { planDate, orderedIds } = parsed.data;
-  const tasks = await prisma.planTask.findMany({
-    where: { planDate, id: { in: orderedIds } },
-    select: { id: true },
-  });
-  if (tasks.length !== orderedIds.length) {
-    return fail('PRECONDITION', '顺序列表与当日任务不匹配，请刷新后重试');
+  try {
+    await prisma.$transaction((tx) => reorderPlanTasksInTransaction(tx, { planDate, orderedIds }));
+    revalidatePath('/plan');
+    return ok({ ok: true });
+  } catch (error) {
+    if (error instanceof PlanMaintenanceError) return fail(error.code, error.message);
+    if (error instanceof DiagnosticGateError || error instanceof BudgetGateError) {
+      return fail('PRECONDITION', error.message);
+    }
+    if (isPlanMaintenanceConflictError(error)) {
+      return fail('CONFLICT', '计划写入发生并发冲突，请刷新后重试');
+    }
+    throw error;
   }
-
-  await prisma.$transaction(
-    orderedIds.map((id, index) =>
-      prisma.planTask.update({ where: { id }, data: { sortOrder: index } }),
-    ),
-  );
-
-  revalidatePath('/plan');
-  return ok({ ok: true });
 }
 
 /** 删除任务（仅允许删除尚未开始的任务，避免抹掉已产生的计时历史）。 */
@@ -127,18 +134,21 @@ export async function deletePlanTaskAction(raw: unknown): Promise<ActionResult<{
   if (typeof taskId !== 'string' || taskId.length === 0) {
     return fail('VALIDATION', '缺少任务 ID');
   }
-  const task = await prisma.planTask.findUnique({
-    where: { id: taskId },
-    select: { id: true, status: true, timerStatus: true, _count: { select: { sessions: true } } },
-  });
-  if (!task) return fail('NOT_FOUND', '任务不存在或已被删除');
-  if (task._count.sessions > 0 || task.timerStatus !== 'IDLE') {
-    return fail('PRECONDITION', '该任务已有计时记录，不能删除；请改为标记未完成');
+  try {
+    await prisma.$transaction((tx) => deletePlanTaskInTransaction(tx, taskId));
+    revalidatePath('/plan');
+    revalidatePath('/');
+    return ok({ ok: true });
+  } catch (error) {
+    if (error instanceof PlanMaintenanceError) return fail(error.code, error.message);
+    if (error instanceof DiagnosticGateError || error instanceof BudgetGateError) {
+      return fail('PRECONDITION', error.message);
+    }
+    if (isPlanMaintenanceConflictError(error)) {
+      return fail('CONFLICT', '计划写入发生并发冲突，请刷新后重试');
+    }
+    throw error;
   }
-
-  await prisma.planTask.delete({ where: { id: taskId } });
-  revalidatePath('/plan');
-  return ok({ ok: true });
 }
 
 /** 今日日期（供客户端组件取业务日期，避免组件内 `new Date()`）。 */

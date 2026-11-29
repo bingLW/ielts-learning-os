@@ -10,9 +10,11 @@ import Link from 'next/link';
 import { useState, useTransition } from 'react';
 import { useRouter } from 'next/navigation';
 import { updateProfileAction } from '@/lib/actions/settings';
+import { retryFileDeletionsAction } from '@/lib/actions/fileDeletionRetry';
 import { shutdownApplicationAction } from '@/lib/actions/listening';
 import {
-  BUDGET_PRESET_MINUTES,
+  BUDGET_MINUTES_MAX,
+  BUDGET_MINUTES_MIN,
   BUSINESS_TIMEZONE_OPTIONS,
   DISCLAIMER_BAND,
   DISCLAIMER_CEFR,
@@ -41,6 +43,15 @@ export interface SettingsProfileDto {
   lastExportedAt: string | null;
 }
 
+export interface PendingFileDeletionDto {
+  subjectType: 'MATERIAL' | 'DIAGNOSTIC_AUDIO';
+  subjectId: string;
+  relativePath: string;
+  attempts: number;
+  lastError: string | null;
+  updatedAt: string;
+}
+
 const DOW_OPTIONS = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
 
 /**
@@ -57,7 +68,13 @@ const DOMAIN_EXPORT_LABEL: Record<(typeof DOMAIN_EXPORT_KINDS)[number], string> 
   reviews: '复习队列',
 };
 
-export function SettingsBody({ profile }: { profile: SettingsProfileDto }) {
+export function SettingsBody({
+  profile,
+  pendingFileDeletions,
+}: {
+  profile: SettingsProfileDto;
+  pendingFileDeletions: PendingFileDeletionDto[];
+}) {
   const router = useRouter();
   const { toast, show, dismiss } = useToastState();
   const [pending, startTransition] = useTransition();
@@ -95,6 +112,23 @@ export function SettingsBody({ profile }: { profile: SettingsProfileDto }) {
         return;
       }
       show('设置已保存', 'success');
+      router.refresh();
+    });
+  };
+
+  const retryFileDeletions = () => {
+    startTransition(async () => {
+      const result = await retryFileDeletionsAction();
+      if (!result.ok) {
+        show(result.error, 'error');
+        return;
+      }
+      const { resolved, failed, skipped } = result.data;
+      if (failed > 0) {
+        show(`重试完成：成功 ${resolved} 项，仍失败 ${failed} 项`, 'error');
+      } else {
+        show(`重试完成：成功 ${resolved} 项，跳过 ${skipped} 项`, 'success');
+      }
       router.refresh();
     });
   };
@@ -204,20 +238,18 @@ export function SettingsBody({ profile }: { profile: SettingsProfileDto }) {
             htmlFor="daily-minutes"
             required
             error={fieldErrors.dailyMinutes}
-            hint="v2.1 已改为按日期单独设置；这里保留是为了 v2.0 兼容"
+            hint="v2.1 已改为按日期单独设置；这里仅保留 v2.0 兼容语义，不参与 Planner 预算解析"
           >
-            <select
+            <input
               id="daily-minutes"
+              type="number"
+              min={BUDGET_MINUTES_MIN}
+              max={BUDGET_MINUTES_MAX}
+              step={1}
               value={dailyMinutes}
               onChange={(event) => setDailyMinutes(Number(event.target.value))}
-              className={selectClass}
-            >
-              {BUDGET_PRESET_MINUTES.map((minutes) => (
-                <option key={minutes} value={minutes}>
-                  {minutes} 分钟
-                </option>
-              ))}
-            </select>
+              className={inputClass}
+            />
           </FormField>
 
           <FormField label="周复盘日" htmlFor="review-dow" error={fieldErrors.weeklyReviewDow}>
@@ -263,10 +295,14 @@ export function SettingsBody({ profile }: { profile: SettingsProfileDto }) {
 
       <Card title="数据导出与备份" description={`schema_version = ${SCHEMA_VERSION} · 导出文件含导出时间与各表条数`}>
         <div className="flex flex-wrap items-center gap-1.5">
-          <a href="/api/export/json" className={buttonClass('primary', 'sm')}>
+          <button
+            type="button"
+            onClick={() => window.location.assign('/api/export/json')}
+            className={buttonClass('primary', 'sm')}
+          >
             <Icon name="external" size={12} />
             下载全量 JSON
-          </a>
+          </button>
           <Link href="/resources" className={buttonClass('secondary', 'sm')}>
             <Icon name="folder" size={12} />
             资源库管理
@@ -326,6 +362,46 @@ export function SettingsBody({ profile }: { profile: SettingsProfileDto }) {
             每周复盘
           </Link>
         </div>
+      </Card>
+
+      <Card
+        title="文件删除重试"
+        description="仅重试已删除材料或诊断会话后遗留的本地文件，不恢复数据库记录。"
+        actions={
+          <button
+            type="button"
+            onClick={retryFileDeletions}
+            disabled={pending || pendingFileDeletions.length === 0}
+            className={buttonClass('secondary', 'sm')}
+          >
+            <Icon name="repeat" size={12} />
+            {pending ? '重试中…' : `重试待清理项（${pendingFileDeletions.length}）`}
+          </button>
+        }
+      >
+        {pendingFileDeletions.length === 0 ? (
+          <p className="text-xs text-egGreen">没有待重试的文件清理项。</p>
+        ) : (
+          <ul className="space-y-2" aria-live="polite">
+            {pendingFileDeletions.map((retry) => (
+              <li key={`${retry.subjectType}:${retry.subjectId}`} className="rounded-md border border-line bg-surfaceAlt p-2">
+                <div className="flex flex-wrap items-center justify-between gap-1.5">
+                  <span className="font-mono text-[11px] text-ink">{retry.relativePath}</span>
+                  <span className="text-[11px] text-inkMuted">
+                    {retry.subjectType === 'DIAGNOSTIC_AUDIO' ? '诊断音频' : '材料目录'} · 已尝试 {retry.attempts} 次 · 最近登记{' '}
+                    {new Date(retry.updatedAt).toLocaleString('zh-CN')}
+                  </span>
+                </div>
+                <p className="mt-1 text-[11px] text-egRed">
+                  {retry.lastError ?? '文件清理未完成，等待重试'}
+                </p>
+              </li>
+            ))}
+          </ul>
+        )}
+        <p className="mt-2 text-[11px] text-inkMuted">
+          如持续失败，请检查本地存储目录权限与占用情况；请勿手工恢复已删除的材料记录。
+        </p>
       </Card>
 
       <Card title="AI 建议（本地规则引擎）" description="从真实学习数据生成建议，每条带「依据」；与学习成绩物理分区，仅供参考。">

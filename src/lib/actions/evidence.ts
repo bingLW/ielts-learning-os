@@ -18,6 +18,7 @@ import { parseEvidenceCondition } from '@/lib/domain/evidence';
 import { checkRetestEvidence, checkTransferContext } from '@/lib/domain/retest';
 import { getBusinessTimezone } from '@/lib/businessTime';
 import { toUtcInstant } from '@/lib/date';
+import { normalizeEvidenceFileUri } from '@/lib/storage';
 import type { ActionResult, EvidenceSkill, RetestType } from '@/lib/types';
 
 function revalidateEvidencePages() {
@@ -124,6 +125,14 @@ export async function createEvidenceAction(
 
   const timeZone = await getBusinessTimezone();
   const createdAt = input.createdAtDate ? toUtcInstant(input.createdAtDate, '00:00', timeZone) : new Date();
+  let attachmentFileUri: string | null = null;
+  if (input.attachment) {
+    try {
+      attachmentFileUri = normalizeEvidenceFileUri(input.attachment.fileUri);
+    } catch (error) {
+      return fail('VALIDATION', error instanceof Error ? error.message : '附件路径无效');
+    }
+  }
 
   const evidenceId = await prisma.$transaction(async (tx) => {
     const created = await tx.evidenceRecord.create({
@@ -156,7 +165,7 @@ export async function createEvidenceAction(
     if (input.attachment) {
       const attachment = await tx.evidenceAttachment.create({
         data: {
-          fileUri: input.attachment.fileUri.trim(),
+          fileUri: attachmentFileUri!,
           mimeType: nullIfEmpty(input.attachment.mimeType),
           evidenceType: input.attachment.evidenceType,
           linkedEntity: 'EVIDENCE_RECORD',

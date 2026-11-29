@@ -15,12 +15,16 @@
  * 证据不足一律 `progress: null`（展示「证据不足」），绝不补 0 冒充「毫无进展」。
  */
 
+import type { Prisma } from '@prisma/client';
 import { CEFR_LEVELS, GOAL_HREF, GOAL_TYPE_LABEL_ZH, MEDIATED_INTENSITY_BY_PROFILE } from '@/lib/constants';
+import { FIRST_USE_GOALS, FIRST_USE_GOAL_TO_LEARNING_GOAL, type FirstUseGoal } from '@/lib/schema/firstUse';
 import { resolveBusinessDate } from '@/lib/businessTime';
 import { skillShare } from '@/lib/domain/allocation';
 import { evaluateGeneralEnglishGate, evaluateIeltsGate, evaluateMediatedGate, goalProgress, mediatedOutputCount } from '@/lib/domain/tracks';
 import { prisma } from '@/lib/prisma';
 import type { CefrLevel, GoalCardDto, LearningTrack, MediatedIntensity, StageProfileCode } from '@/lib/types';
+
+type GoalReader = typeof prisma | Prisma.TransactionClient;
 
 const TRACKS: LearningTrack[] = ['GENERAL_ENGLISH', 'IELTS_PREPARATION', 'ENGLISH_MEDIATED_LEARNING'];
 
@@ -34,13 +38,63 @@ async function currentProfileCode(): Promise<StageProfileCode | null> {
   return (stage?.profileCode as StageProfileCode) ?? null;
 }
 
+function firstUseGoal(value: unknown): FirstUseGoal | null {
+  return typeof value === 'string' && FIRST_USE_GOALS.includes(value as FirstUseGoal)
+    ? value as FirstUseGoal
+    : null;
+}
+
+function profilePrimaryGoal(profile: { goalsJson: string | null; backgroundJson: string | null } | null): FirstUseGoal | null {
+  if (!profile) return null;
+  try {
+    const background = JSON.parse(profile.backgroundJson ?? '{}') as Record<string, unknown>;
+    const explicit = firstUseGoal(background.primaryGoal);
+    if (explicit) return explicit;
+  } catch {
+    // 旧档案的 backgroundJson 可能损坏；goalsJson 仍可提供确定性回退。
+  }
+  try {
+    const goals = JSON.parse(profile.goalsJson ?? '[]') as unknown;
+    return Array.isArray(goals) ? firstUseGoal(goals[0]) : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function resolveActivePlanningGoal(db: GoalReader = prisma) {
+  const profile = await db.learnerProfile.findUnique({
+    where: { id: 'default' },
+    select: { goalsJson: true, backgroundJson: true },
+  });
+  const primaryGoal = profilePrimaryGoal(profile);
+  const goalRow = primaryGoal
+    ? await db.learningGoal.findUnique({
+        where: { goalType: FIRST_USE_GOAL_TO_LEARNING_GOAL[primaryGoal] },
+      })
+    : await db.learningGoal.findFirst({
+        where: { status: 'ACTIVE' },
+        orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+      });
+  if (!goalRow || goalRow.status !== 'ACTIVE') return null;
+  return {
+    goalType: goalRow.goalType,
+    track: (goalRow.goalType === 'IELTS' ? 'IELTS_PREPARATION' : goalRow.goalType === 'ENGLISH_MEDIATED_LEARNING' ? 'ENGLISH_MEDIATED_LEARNING' : 'GENERAL_ENGLISH') as LearningTrack,
+    targetValue: goalRow.targetValue,
+    targetDate: goalRow.targetDate,
+    minListening: goalRow.minListening,
+    minReading: goalRow.minReading,
+    minWriting: goalRow.minWriting,
+    minSpeaking: goalRow.minSpeaking,
+  };
+}
+
 /**
  * 三目标卡。
  *
  * @param nowDate 业务日（测试可注入）
  */
 export async function getGoalCards(nowDateParam?: string): Promise<GoalCardDto[]> {
-  const nowDate = await resolveBusinessDate(nowDateParam);
+  await resolveBusinessDate(nowDateParam);
   const profile = await prisma.userProfile.findUnique({ where: { id: 1 } });
   const cefrTarget = (profile?.cefrTarget ?? 'B2') as CefrLevel;
   const mediatedSubject = profile?.mediatedSubject ?? 'French';
@@ -167,8 +221,6 @@ export async function getGoalCards(nowDateParam?: string): Promise<GoalCardDto[]
   const medSkillsCovered = ['LISTENING', 'READING', 'SPEAKING', 'WRITING'].filter(
     (s) => (medSkillShare.share[s as 'LISTENING' | 'READING' | 'SPEAKING' | 'WRITING'] ?? 0) > 0,
   ).length;
-
-  const todayStr = nowDate;
 
   return [
     {

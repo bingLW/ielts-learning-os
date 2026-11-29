@@ -55,8 +55,8 @@ export const S0_TOTAL_MINUTES =
 /** 基础版 9 模块分钟数（= 240）。 */
 export function basePlanMinutes(): Record<ModuleId, number> {
   const out = emptyAllocation();
-  for (const module of MODULE_ORDER) {
-    out[module] = MODULE_META[module].defaultMinutes;
+  for (const moduleId of MODULE_ORDER) {
+    out[moduleId] = MODULE_META[moduleId].defaultMinutes;
   }
   return out;
 }
@@ -129,8 +129,8 @@ export function allocateExtra(
   const totalMinutes = baseTotal + remaining;
 
   const capacityLeft: Record<string, number> = {};
-  for (const module of MODULE_ORDER) {
-    capacityLeft[module] = moduleCapacity(module, stageCode, totalMinutes);
+  for (const moduleId of MODULE_ORDER) {
+    capacityLeft[moduleId] = moduleCapacity(moduleId, stageCode, totalMinutes);
   }
 
   // ① 薄弱项优先（权重降序、同模块去重）
@@ -158,12 +158,12 @@ export function allocateExtra(
   let guard = 0;
   while (remaining > 0 && guard < 1000) {
     let progressed = false;
-    for (const module of MODULE_ORDER) {
+    for (const moduleId of MODULE_ORDER) {
       if (remaining <= 0) break;
-      const room = capacityLeft[module] ?? 0;
+      const room = capacityLeft[moduleId] ?? 0;
       if (room <= 0) continue;
-      result[module] += 1;
-      capacityLeft[module] = room - 1;
+      result[moduleId] += 1;
+      capacityLeft[moduleId] = room - 1;
       remaining -= 1;
       progressed = true;
     }
@@ -196,12 +196,12 @@ function redistributeCappedMinutes(
   let guard = 0;
   while (remaining > 0 && guard < 1000) {
     let progressed = false;
-    for (const module of MODULE_ORDER) {
+    for (const moduleId of MODULE_ORDER) {
       if (remaining <= 0) break;
-      if (module === 'GRAMMAR' || module === 'SENTENCE' || module === 'REVIEW_PLAN') continue;
-      const limit = (base[module] ?? 0) + moduleCapacity(module, stageCode, totalMinutes);
-      if ((allocation[module] ?? 0) >= limit) continue;
-      allocation[module] += 1;
+      if (moduleId === 'GRAMMAR' || moduleId === 'SENTENCE' || moduleId === 'REVIEW_PLAN') continue;
+      const limit = (base[moduleId] ?? 0) + moduleCapacity(moduleId, stageCode, totalMinutes);
+      if ((allocation[moduleId] ?? 0) >= limit) continue;
+      allocation[moduleId] += 1;
       remaining -= 1;
       progressed = true;
     }

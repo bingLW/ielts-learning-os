@@ -163,7 +163,7 @@ export interface SkillProfileDraft {
   levelRange: [string, string] | null;
   confidence: 'LOW' | 'MEDIUM' | 'HIGH';
   evidenceCount: number;
-  coverageRatio: number;
+  coverageRatio: number | null;
   subskills: string[];
   needsFollowUp: boolean;
   limitations: string[];
@@ -177,11 +177,9 @@ export function estimateSkillProfile(
 ): SkillProfileDraft {
   const usable = samples.filter((sample) => !sample.pending);
   const subskills = Array.from(new Set(usable.map((sample) => sample.subskill)));
-  const coverageRatio = expectedSubskills.length
-    ? Math.min(1, subskills.length / expectedSubskills.length)
-    : usable.length > 0
-      ? 1
-      : 0;
+  const coverageRatio = expectedSubskills.length === 0
+    ? null
+    : Math.min(1, subskills.length / expectedSubskills.length);
 
   if (usable.length === 0) {
     return {
@@ -193,7 +191,10 @@ export function estimateSkillProfile(
       coverageRatio,
       subskills,
       needsFollowUp: true,
-      limitations: ['本轮没有有效证据，暂不能判断。'],
+      limitations: [
+        '本轮没有有效证据，暂不能判断。',
+        ...(coverageRatio === null ? ['当前蓝图没有可核对的子维度，覆盖率未知。'] : []),
+      ],
     };
   }
 
@@ -214,6 +215,7 @@ export function estimateSkillProfile(
   if (hasRubric && usable.length < DIAG_SAMPLES_MEDIUM) confidence = 'LOW';
 
   const limitations: string[] = [];
+  if (coverageRatio === null) limitations.push('当前蓝图没有可核对的子维度，覆盖率未知。');
   if (usable.length < DIAG_SAMPLES_MEDIUM) {
     limitations.push(`有效样本仅 ${usable.length} 个，暂不能稳定定级。`);
   }
@@ -223,7 +225,7 @@ export function estimateSkillProfile(
   if (hasLow) {
     limitations.push('部分任务评分置信度低，整体置信度被限制。');
   }
-  if (coverageRatio < 0.5) {
+  if (coverageRatio !== null && coverageRatio < 0.5) {
     limitations.push('子维度覆盖不足一半。');
   }
   if (usable.some((sample) => sample.sourceType === 'RUBRIC')) {
@@ -242,7 +244,7 @@ export function estimateSkillProfile(
     evidenceCount: usable.length,
     coverageRatio,
     subskills,
-    needsFollowUp: confidence !== 'HIGH' || coverageRatio < 0.5,
+    needsFollowUp: confidence !== 'HIGH' || coverageRatio === null || coverageRatio < 0.5,
     limitations,
   };
 }

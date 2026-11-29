@@ -1,6 +1,8 @@
 # IELTS Learning OS
 
-单用户、本地优先的英语学习闭环工作台：按用户当日可用时间与阶段证据生成计划，用数据库计时器把「计划 → 执行 → 记录 → 诊断 → 复习 → 复盘」串成一条闭环。v2.7.1 使用动态预算（建议值 60 分钟，可配置），不把固定 240–300 分钟当成人人适用的门槛；计划、执行与分析统计均由数据库聚合和纯函数计算。
+单用户、本地优先的英语学习闭环工作台：按用户当日可用时间与阶段证据生成计划，用数据库计时器把「计划 → 执行 → 记录 → 诊断 → 复习 → 复盘」串成一条闭环。v2.7.2 新增首次使用向导与强制诊断基线门禁，使用动态预算（建议值 60 分钟，可配置），不把固定 240–300 分钟当成人人适用的门槛；计划、执行与分析统计均由数据库聚合和纯函数计算。
+
+> **当前发布状态：NOT READY FOR FIRST USE。** 本地开发库已安全归档重建，全量 Vitest 2025/2025、Playwright E2E-01–08 8/8 与隔离生产 build 已通过；真实 Provider Smoke Test 未执行，生产依赖审计仍有 6 个 high / 1 个 moderate，真实午夜/DST 开始—结束计时链仍未覆盖。不得把本地 fixture 或未执行项目写成验收通过。
 
 **v2.0 起支持三条并行学习轨道**，三者分别统计、分别验收，**绝不合并成一个「总能力分」**：
 
@@ -18,7 +20,7 @@
 
 ## 1. 页面功能地图
 
-下表共 27 个入口（与 `src/lib/constants.ts` 的 `NAV_ITEMS` 对齐；含 Dashboard 与 `/materials/failed`）。v2.2 在 v2.1 的基础上新增 10 个证据驱动入口，v2.4 新增 1 个 AI Learning Coach 入口，v2.4.1 再新增 1 个 AI 初始诊断入口，v2.6 新增材料库与失败重试 2 个入口，v2.7 新增 `PLANNER` 组 4 个入口（决策层 / 构建层 / 治理层共 10 页，导航只放 4 个主入口）。
+下表共 27 个导航入口（与 `src/lib/constants.ts` 的 `NAV_ITEMS` 对齐；含 Dashboard 与 `/materials/failed`）。v2.7.2 另新增不占导航位的 `/first-use` 首次使用向导，串联健康检查、目标、预算、隐私、诊断、报告、基线确认和计划预览。其余历史入口：v2.2 新增 10 个证据驱动入口，v2.4 新增 1 个 AI Learning Coach 入口，v2.4.1 再新增 1 个 AI 初始诊断入口，v2.6 新增材料库与失败重试 2 个入口，v2.7 新增 `PLANNER` 组 4 个入口。
 
 | 分组 | 路径 | 页面 | 核心能力 |
 | --- | --- | --- | --- |
@@ -26,7 +28,7 @@
 | 每日执行 | `/plan` | 学习计划（Legacy） | 保留旧版单日计划与计时入口；单任务计时/暂停/完成、未完成任务顺延（≤2 次）。v2.7.1 的生成入口已统一到 `/planner/build`，本页不再单独调用旧生成 Action |
 | 每日执行 | `/records` | 学习记录 | 学习记录增删改查；正确率（Σ正确/Σ总数）、有效产出判定、跨零点时长归属、修订留痕 |
 | 规划（v2.7） | `/planner` | 自适应计划 | 今日决策、优先级与七因子解释来源、AI 三态徽章、待确认计划；未诊断时只给「先做一轮诊断」单卡 |
-| 规划（v2.7） | `/planner/build` | 计划构建（7/30/90） | 预览零写计划、确认才建版本；`previewToken` 保证「预览==实际」；AI 只能挑候选与润色措辞；估时已按历史净分钟校准；无诊断时 DAY/WEEK 仅生成通用模板，MONTH/CYCLE 阻断 |
+| 规划（v2.7） | `/planner/build` | 计划构建（7/30/90） | 预览零写计划、确认才建版本；`previewToken` 绑定预算、库存与已确认基线；服务端诊断门禁阻断无有效基线的所有正式计划；AI 只能挑候选与润色措辞；估时按历史净分钟校准 |
 | 规划（v2.7） | `/planner/candidates` | 候选队列 | 8 来源候选池、7 因子决策轨迹、逐条排除原因、AI 建议区（关闭时也显示「AI 未参与本次排序」） |
 | 规划（v2.7） | `/planner/readiness` | 阶段就绪 | 五维证据就绪度、`notConsidered` 面板、阶段门清单；系统只建议，切换需用户确认 |
 | 诊断与复盘 | `/grammar` | 语法诊断（EGIU） | 单元管理、练习录入、三色判定（GREEN/YELLOW/RED/PENDING）、append-only 复测、自动排复习点 |
@@ -59,10 +61,10 @@
 | 框架 | Next.js 15 App Router + React 19 | 全站 Server Component，写操作走 Server Action，不暴露 REST 层 |
 | 语言 | TypeScript 5（strict） | 路径别名 `@/*` → `./src/*` |
 | 样式 | Tailwind CSS v3 | 三色 GREEN/YELLOW/RED 由 CSS 变量承载，`mobile:600px` / `md:768px` / `tablet:1024px` |
-| 数据库 | SQLite + Prisma 6 | 数据文件 `prisma/dev.db`，115 张表（v2.2 新增 11 张证据域表；v2.3 新增 14 张词汇域表；v2.4 新增 9 张 AI 引擎表；v2.4.1 新增 11 张诊断域表；v2.4.2 新增 1 张 Provider 凭据表；v2.5 新增听力口语 9 张表；v2.7 新增规划域 5 张表） |
+| 数据库 | SQLite + Prisma 6 | 数据文件 `prisma/dev.db`，117 张表（v2.7.2 新增 FirstUseState 与 FileDeletionRetry 2 张表，并为 PlacementReport 增加 confirmedAt；历史增量见 §6） |
 | 校验 | zod v4 | 所有输入在 Server Action 入口校验，失败返回字段级错误；AI 结构化输出同样过 zod Schema |
 | 图表 | Recharts v3 | 全部 `'use client'`，统一走 `components/charts/ChartFrame` 挂载守卫 |
-| 测试 | Vitest 3 + Node 内置测试 | **157 个文件 / 1812 条用例**（v2.7.1 全量实测）；纯函数单测 + 基于显式 `/tmp` 隔离库的 Server Action 集成测试，不复制或清理真实 `dev.db` |
+| 测试 | Vitest 3 + Playwright 1.58 + Node 内置测试 | **168 个文件 / 2025 条用例**（v2.7.2 全量实测）；Playwright E2E-01–08 **8/8**（494.15 秒）；另运行 migration/backup 脚本测试与 legacy E2E；集成与浏览器测试使用显式 `/tmp` 隔离库和独立存储目录 |
 
 ## 3. 环境要求
 
@@ -100,13 +102,15 @@ node -v    # 应显示 v22.x
 | --- | --- | --- |
 | 1 | `npm i` → `npx prisma -v` | `@prisma/client` 与 `prisma` 均为 `6.16.2`，不混用 pnpm/yarn |
 | 2 | `npx prisma generate` | 生成与 CLI 同版本的 Prisma Client |
-| 3 | `npm run db:install:v271 -- --db /absolute/path/new.db` | 只接受不存在或空的目标库；建立 115 张表、写定义型种子并登记 v2.2–v2.7.1 权威迁移 checksum。脚本拒绝真实 `prisma/dev.db` 与任何非空目标 |
+| 3 | `DATABASE_URL='file:/tmp/new.db' npm run db:install:v272 -- --db /tmp/new.db` | 只接受系统临时目录下不存在或空的目标库；建立 117 张表、写定义型种子并登记 v2.2–v2.7.2 权威迁移 checksum。脚本拒绝真实 `prisma/dev.db` 与任何非空目标 |
 | 4 | 设置 `.env` 的 `DATABASE_URL="file:/absolute/path/new.db"` | 明确指向刚安装的数据库，不使用模糊默认值 |
 | 5 | `npm run dev` | Next.js 启动；默认端口 3000，可用 `-- -p 3210` 指定端口 |
 
-已有数据库**不要**用 `db push` 或 `db:reset` 升级。先执行 `bash scripts/backup.sh`，再按 `docs/48-v2.7-migration-guide.md` 与 `docs/v2.7.1-release-checklist.md` 做版本化迁移、校验与恢复演练。
+已有数据库**不要**用 `db push` 或 `db:reset` 升级。先执行 `bash scripts/backup.sh`，再按 `docs/48-v2.7-migration-guide.md`、`docs/v2.7.2-database-reset-and-install.md` 与 `docs/v2.7.2-launch-checklist.md` 做版本化迁移、校验与恢复演练。
 
 seed 只写「定义型数据」：用户配置、3 条学习目标、4 个阶段、28 条验收项、8 类初始资源及必要的词表/题目定义；**不会**写入学习记录、错题、词汇掌握结果或复习任务。首次打开显示空态是设计，不是 bug。
+
+首次打开会进入 `/first-use`：依次完成健康检查、唯一主学习目标、动态预算、隐私同意、初始诊断、报告查看和基线确认，然后才进入 Planner 预览。主目标只激活对应学习轨道，三条种子目标默认暂停；正式个性化计划在所有基线条件满足前无法生成，普通维护学习记录仍可保存，不会被冒充为正式计划。系统不会自动激活计划或切换阶段。
 
 `.env` 中的 SQLite 路径相对 `prisma/schema.prisma` 所在目录解析；安装脚本与迁移脚本使用显式绝对路径，避免误指向真实库。
 
@@ -117,7 +121,8 @@ seed 只写「定义型数据」：用户配置、3 条学习目标、4 个阶�
 | `npm run dev` | 开发服务器（热更新） |
 | `npm run build` | 生产构建；**首次构建请关注第 8 节的已知限制** |
 | `npm run start` | 启动生产构建产物（需先 build） |
-| `npm test` | 全部 Vitest 回归（157 文件 / 1812 用例，含 `/tmp` 备份恢复演练） |
+| `npm test` | 全部 Vitest 回归（168 文件 / 2025 用例，含 `/tmp` 备份恢复演练） |
+| `npm run lint` | ESLint 9 flat config；排除 `.next` 与测试报告等生成产物 |
 | `npm run test:watch` | 监听模式 |
 | `npm run test:e2e` | v2.1 + v2.2 + v2.3 + v2.4 + v2.4.1 端到端验收；全部使用显式 `/tmp` 隔离库，不读真实库 |
 | `npm run test:e2e:v21` | 仅 v2.1 回归（31 条断言） |
@@ -127,11 +132,14 @@ seed 只写「定义型数据」：用户配置、3 条学习目标、4 个阶�
 | `npm run test:e2e:v241` | 仅 v2.4.1 初始诊断集成 |
 | `npm run typecheck` | `tsc --noEmit`；注意 `tsconfig.json` 排除了测试目录 |
 | `npm run typecheck:test` | 单独检查测试文件的类型（`tsconfig.test.json`） |
-| `npm run db:install:v271 -- --db /tmp/new.db` | 版本化首次安装；只接受空库，登记权威迁移 checksum |
+| `npm run typecheck:e2e` | 检查 Playwright E2E 源码类型 |
+| `npm run test:e2e:playwright` | 在 `/tmp/ielts-e2e-v272-active` 隔离库运行 E2E-01–08；保存 JSON、日志、截图与 trace |
+| `npm run test:migration:v272` | v2.7.2 纯加法迁移与安全拒绝测试 |
+| `npm run db:install:v272 -- --db /tmp/new.db` | 版本化首次安装；只接受临时目录空库，登记权威迁移 checksum |
 | `npm run db:generate` | 重新生成 Prisma Client |
-| `npm run db:seed` | 幂等写定义型数据；不写学习记录 |
-| `npm run db:push` | **仅用于临时实验库**；已有真实库升级禁止使用 |
-| `npm run db:reset` | **删库重建**，所有学习数据会丢失；真实库禁止执行 |
+| `npx tsx prisma/seed.ts` | 幂等写定义型数据；不写学习记录。已有库升级仍须先备份并走版本化迁移 |
+| `npm run db:push` | **已移除**；临时实验库使用 `npm run db:install:v272 -- --db /tmp/new.db` |
+| `npm run db:reset` | **已移除**；获授权的本地开发库归档重建使用 `npm run db:rebuild:local:v272` |
 | `npm run test:provider:smoke` | 默认输出 `NOT_RUN`；真实外发需双重 opt-in、合成数据与 `/tmp` 隔离库 |
 | `bash scripts/backup.sh` | 生成一份 SQLite 一致性备份并自检（**不需要 Node**，详见 §11） |
 | `bash scripts/restore.sh <备份文件>` | 二次确认后从备份恢复（**不需要 Node**，详见 §11） |
@@ -144,17 +152,17 @@ seed 只写「定义型数据」：用户配置、3 条学习目标、4 个阶�
 
 | 项目 | 说明 |
 | --- | --- |
-| 唯一数据文件 | `prisma/dev.db`（SQLite 单文件，115 张表。历史增量：v2.2 新增 11 张证据域表；v2.3 新增 14 张词汇域表；v2.4 新增 9 张 AI 引擎表：`AIModelConfig`/`PromptTemplate`/`PromptVersion`/`AIEngineSetting`/`AILearningSession`/`AILearningTurn`/`LearningTaskInstance`/`AICallLog`/`AISessionFeedback`；v2.4.1 新增 11 张诊断域表；v2.4.2 新增 1 张 Provider 凭据表；v2.5 新增 9 张听力口语表；v2.7 新增 5 张规划域表） |
+| 唯一数据文件 | `prisma/dev.db`（SQLite 单文件，117 张表。历史增量：v2.2 新增 11 张证据域表；v2.3 新增 14 张词汇域表；v2.4 新增 9 张 AI 引擎表；v2.4.1 新增 11 张诊断域表；v2.4.2 新增 1 张 Provider 凭据表；v2.5 新增 9 张听力口语表；v2.7 新增 5 张规划域表；v2.7.2 新增 FirstUseState 与 FileDeletionRetry 2 张表） |
 | 备份 | **不要**直接 `cp` 正在运行的 `dev.db`；用 `bash scripts/backup.sh` 生成一致性快照，详见 **§11 数据备份与恢复** |
 | 恢复 | `bash scripts/restore.sh <备份文件>`，脚本会在覆盖前自动留一份安全网，详见 §11 |
 | 定时备份 | `scripts/backup-launchd.plist.template`（macOS launchd 模板，只交付模板不自动安装），详见 §11.6 |
 | 迁移到新机器 | 复制仓库 + `prisma/dev.db` + `.env`，然后 `npm i` → `npx prisma generate` 即可，**不要**再跑 `db push`/`db:reset` |
 | 导出 | `/settings` 页提供 CSV / JSON 导出；课程域另可导出五类明细（语法单元、错题、词汇、句子、复习任务） |
-| 危险操作 | `npm run db:reset` 与设置页的重置按钮均为不可逆操作，执行前请先做一次 §11 的备份 |
+| 危险操作 | `db:push` / `db:reset` 脚本已移除；设置页的重置按钮仍为不可逆操作，执行前请先做一次 §11 的备份 |
 
 ## 7. 12 个模块的使用顺序建议
 
-9 个主线模块的顺序由 `MODULE_ORDER` 固定，另加 3 个阶段零基线模块。下表是使用顺序建议，**不是每天必须生成的固定分钟数**；v2.7.1 由当日预算、任务最小块、到期复习和证据优先级共同决定实际排入哪些任务。
+9 个主线模块的顺序由 `MODULE_ORDER` 固定，另加 3 个阶段零基线模块。下表是使用顺序建议，**不是每天必须生成的固定分钟数**；v2.7.2 由当日预算、任务最小块、到期复习、证据优先级和已确认诊断基线共同决定实际排入哪些任务。
 
 | 序 | 模块 | 建议用法 |
 | --- | --- | --- |
@@ -171,7 +179,7 @@ seed 只写「定义型数据」：用户配置、3 条学习目标、4 个阶�
 | 0b | 基线阅读（BASELINE_READ） | 仅阶段零（S0）使用 |
 | 0c | 基线输出（BASELINE_OUTPUT） | 仅阶段零（S0）使用 |
 
-首次诊断提案只进入 7 天启动计划；30/90 天层保留方向与结构，不伪造未来每日任务。预算小于任务最小块时不生成无法执行的碎片；最小块是下限，不是分钟步长。通用 DAY/WEEK 计划与诊断提案都必须在 Planner 预览完整排入并通过确认，才能写正式任务。
+首次诊断提案只进入 7 天启动计划；30/90 天层保留方向与结构，不伪造未来每日任务。预算小于任务最小块时不生成无法执行的碎片；最小块是下限，不是分钟步长。DAY/WEEK/MONTH/CYCLE 正式个性化计划都必须先有用户确认的有效诊断基线，在 Planner 预览完整排入并通过确认，才能写正式任务。
 
 ## 8. 已知限制
 
@@ -183,14 +191,16 @@ seed 只写「定义型数据」：用户配置、3 条学习目标、4 个阶�
 | L4 | AI 能力已在 v2.4 接通，但默认走 Mock | 未在 `/ai-coach/admin` 保存 API Key（或环境变量回退）且未打开外部 AI 时，所有回复由内置 Mock Provider 生成（确定性、零外部请求）；旧 `AiSuggestion` 表仍保持 `unavailable`，不会调用模型 |
 | L5 | 阶段名称是自建学习路径标签 | 不等于 CEFR 官方评级，也不代表雅思官方分数；UI 已固定展示免责声明 |
 | L6 | `lucide-react` 依赖未使用 | 图标为 `src/components/ui/Icon.tsx` 手写内联 SVG（25 个）。该包**可移除**，移除后不影响任何功能 |
-| L7 | 未配置 ESLint | `npm run lint`（`next lint`）需先初始化 ESLint 配置才能运行 |
+| L7 | ESLint 9 flat config 已建立（v2.7.2 RESOLVED） | `npm run lint` 检查真实源码；`.next`、coverage、Playwright 报告等生成产物被排除 |
 | L8 | 单用户、单进程 | 无账号体系、无多端同步；计时器状态靠 `updateMany` + `timerVersion` 乐观锁保证单端一致 |
-| L9 | 真实 `prisma/dev.db` 曾有误执行 `db push` 的事故，尚未关闭 | 文件 SHA-256 与 `schema_version` 已改变，且没有误操作前完整副本；不能声称逐字节未受影响。真实库禁止任何写命令，发布结论见 `docs/v2.7.1-release-checklist.md` |
+| L9 | 本地开发库历史 `db push` 事故已按授权归档重建（v2.7.2） | 旧库与一致性快照保留在 `backups/database/v2.7.2/`；新库 11 类学习记录为 0。该处置不构成生产库迁移授权，已有用户库仍禁止 `db push`/`db:reset` |
 | L10 | 趋势图至少需要 2 个非空有效点 | 只有 1 个点时显示「有效数据点不足」，不补 0，也不把已有汇总值说成没有数据 |
+| L11 | 真实 Provider Smoke Test 未执行 | 缺少合法凭据与显式第三方外发同意时保持 NOT_RUN / NOT CONFIGURED；本地 AI fixture 不算真实 Provider 验收 |
+| L12 | 生产依赖审计仍有 6 high / 1 moderate | npm 给出的修复涉及 Next 16、Prisma 7、PDF.js 6 大版本升级；未擅自升级，当前版本保持 NOT READY，详见发布检查单 |
 
 ## 9. 测试说明
 
-`npm test` 当前覆盖 **157 个文件、1812 条用例**（v2.7.1 全量实测）。绝大多数针对纯函数；集成测试由 `createTestDb(delegates)` 在系统临时目录从 schema 建库并写入声明夹具，**不复制、不清空真实 `prisma/dev.db`**。AI 单测通过 spy 注入假响应，不发外部请求。`npm run build` 与 `npm test` 应顺序执行：并行构建会清理 `.next`，可能让类型检查读到已删除的生成文件。
+`npm test` 当前覆盖 **168 个文件、2025 条用例**（v2.7.2 全量实测）。绝大多数针对纯函数；集成测试由 `createTestDb(delegates)` 在系统临时目录从 schema 建库并写入声明夹具，**不复制、不清空真实 `prisma/dev.db`**。AI 单测通过 spy 注入假响应，不发外部请求；Playwright 使用独立 `/tmp` 数据库与存储目录。`npm run build` 与 `npm test` 应顺序执行：并行构建会清理 `.next`，可能让类型检查读到已删除的生成文件。
 
 下表保留 v2.0 时期的领域纯函数用例分布（当时 14 文件 / 306 用例），后续版本的新增用例见 §13–§15。
 
@@ -441,7 +451,7 @@ IELTS_BACKUP_DIR="$HOME/Library/Mobile Documents/com~apple~CloudDocs/ielts-backu
 
 - 不需要 `npx prisma generate`
 - 不需要 `npx prisma db push`
-- 更不要 `npm run db:reset`（会删库重建）
+- 更不要执行删库重建（v2.7.2 已移除 `db:reset` 脚本）
 - 只需**重启应用**，让进程重新打开新的 inode
 
 只有在**换了新机器 / 重新 `npm i` / 修改了 `schema.prisma`** 时才需要 `generate`（新机器还需要 `npm i`），那是环境初始化问题，与数据恢复无关；步骤仍见 §6 的「迁移到新机器」。
@@ -908,8 +918,29 @@ node scripts/migrations/v2.7.1.mjs --db /tmp/ielts-v271-copy.db
 | 编号 | 限制 | 影响 |
 | --- | --- | --- |
 | L37 | `OPEN_TASK` 写作 20 分钟 / 口语 10 分钟为粗估 | 40 分钟级大作文仍会被排在很后面；覆写只改善不解决 |
-| L38 | v2.7.1 已接入日/周 GENERATE carryover；仅处理过去未完成且计时空闲的任务 | 四类裁决在预览中展示，确认时单事务写入；Backlog 不自动排入当天，放弃任务保留审计记录；滚入任务在 replan 中自动锁定 |
-| L39 | readiness 已按蓝图分母计算真实覆盖率；旧 `PlanningSnapshot → SkillGap.coverageRatio` 仍为 `null` | 阶段就绪评审使用真实 Attempt 覆盖率；仍消费旧缺口快照的候选评分把未知当未知，不补 0 |
+| L38 | Carryover 四策略已接入日/周 GENERATE；Backlog 后续可再参与（v2.7.2 RESOLVED） | 预览零写，确认单事务并绑定基线；PROMOTE/DEMOTE/BACKLOG/ABANDON 保留审计。DEFERRED 满 7 天回到候选并降为 P2，仍受过载上限裁剪；滚入任务在 replan 中自动锁定 |
+| L39 | readiness 与规划缺口均使用真实诊断覆盖率（v2.7.2 RESOLVED） | 阶段评审按蓝图分母计算；规划快照从已确认基线写入真实 `coverageRatio`，缺失保持 `null`，不补 0 |
 | L40 | 快照/候选/决策无自动清理 | 长期使用 `dev.db` 持续变大；需人工按 `asOfDate` 归档，归档前先确认无 `PlanVersion` 引用 |
 | L41 | 计划分钟与预算占用分钟不同 | 计划展示用原 `plannedMinutes`；预算守卫对 `PARTIAL` 按实际分钟占用。两者不应互相改写 |
-| L42 | 无诊断仍可生成通用 DAY/WEEK 计划 | 诊断提案保持 DRAFT，只有 Planner Confirm 才激活；通用模板生成不表示已有诊断证据 |
+| L42 | 无有效基线不能生成正式个性化计划（v2.7.2 RESOLVED） | DAY/WEEK/MONTH/CYCLE 均受服务端诊断门禁保护；普通维护记录仍可保存，但不冒充正式计划 |
+
+## 20. v2.7.2 首次使用就绪收尾
+
+- 新增 `/first-use`：健康检查 → 目标 → 动态预算 → 隐私 → 诊断 → 报告 → 基线确认 → Planner。
+- 正式计划在有效基线确认前无法生成；所有计划写入口使用同一服务端门禁，确认事务内再次校验 `baselineReportId`。
+- Carryover 实际分钟只取 `StudySessionDaySplit.minutes`，Backlog 后续可再参与；预算允许 0 分钟/休息日与 1–600 分钟。
+- 新增持久化文件删除 outbox；材料与诊断录音先同事务登记，再删业务行/文件，失败后重试。
+- 新增 Playwright E2E-01–08 与隔离数据库/存储目录；本地 AI fixture 与真实 Provider 明确分离。
+- 本地 `dev.db` 已按用户授权归档重建，归档目录 `backups/database/v2.7.2/2026-11-27T17-43-41-857Z/`，新库无学习记录。
+- 迁移 checksum：`1aa166a81af59a4ce906a78845e4b76ca41709c77c28605412dd68d64b1beb37`。
+
+| 文档 | 内容 |
+| --- | --- |
+| `docs/v2.7.2-audit.md` | 开发前只读审计 |
+| `docs/v2.7.2-database-reset-and-install.md` | 本地 dev.db 归档、初始化、校验与回滚 |
+| `docs/v2.7.2-implementation-report.md` | 各项修复的代码路径与行为 |
+| `docs/v2.7.2-test-report.md` | 实际命令、环境、通过/失败/未执行结果 |
+| `docs/v2.7.2-e2e-report.md` | Playwright E2E-01–08 与证据路径 |
+| `docs/v2.7.2-launch-checklist.md` | 发布检查单与剩余阻断项 |
+
+当前发布状态仍为 **NOT READY FOR FIRST USE**：真实 Provider Smoke Test 未执行，生产依赖审计有 6 high / 1 moderate，可用修复要求大版本升级；真实午夜/DST 开始—结束计时链仍未覆盖。Playwright E2E-01–08 与隔离生产 build 已通过，详见测试与 E2E 报告。

@@ -1,11 +1,13 @@
 import { resolve } from 'node:path';
 import { PrismaClient } from '@prisma/client';
 import { ensurePromptRegistry } from '../src/lib/ai/registry';
-import { runAiCompletion } from '../src/lib/ai/orchestrator';
+import { evaluateOpenResponse, validateDiagnosticEvaluation } from '../src/lib/diagnostic/ai';
+import { resolveIsolatedSmokeDatabase } from './helpers/providerSmokeSafety.mts';
 
 const LIVE_DB = resolve('prisma/dev.db');
+const SYNTHETIC_ANSWER = 'I prefer short daily study sessions because they help me revisit difficult ideas before I forget them. For example, twenty minutes of reading each evening gives me time to check unfamiliar words and review the main points. This routine also reduces stress before an examination.';
 
-function output(status: 'NOT_RUN' | 'REAL_PROVIDER' | 'FAIL', details: Record<string, unknown> = {}) {
+function output(status: 'NOT_RUN' | 'NOT_CONFIGURED' | 'REAL_PROVIDER' | 'FAIL', details: Record<string, unknown> = {}) {
   console.log(JSON.stringify({ status, ...details }));
 }
 
@@ -20,23 +22,18 @@ async function main() {
   }
   const apiKey = process.env.AI_PROVIDER_API_KEY ?? process.env.OPENAI_API_KEY;
   if (!apiKey || apiKey.trim().length < 8) {
-    output('NOT_RUN', { reason: '缺少 Provider API Key' });
+    output('NOT_CONFIGURED', { reason: '缺少 Provider API Key' });
     return;
   }
   const baseUrl = process.env.AI_PROVIDER_BASE_URL;
   if (!baseUrl || !/^https?:\/\//.test(baseUrl.trim())) {
-    output('NOT_RUN', { reason: '缺少合法的 AI_PROVIDER_BASE_URL' });
+    output('NOT_CONFIGURED', { reason: '缺少合法的 AI_PROVIDER_BASE_URL' });
     return;
   }
   const databaseUrl = process.env.DATABASE_URL;
-  if (!databaseUrl?.startsWith('file:/tmp/')) {
-    output('FAIL', { reason: '冒烟测试只允许 file:/tmp/ 下的显式隔离数据库' });
-    process.exitCode = 1;
-    return;
-  }
-  const databasePath = resolve(databaseUrl.slice('file:'.length));
-  if (databasePath === LIVE_DB) {
-    output('FAIL', { reason: '安全阻断：不得对真实 prisma/dev.db 执行 Provider 冒烟测试' });
+  const isolated = resolveIsolatedSmokeDatabase(databaseUrl, LIVE_DB);
+  if (!isolated.ok) {
+    output('FAIL', { reason: isolated.reason });
     process.exitCode = 1;
     return;
   }
@@ -48,7 +45,7 @@ async function main() {
     return;
   }
 
-  const prisma = new PrismaClient({ datasources: { db: { url: databaseUrl } } });
+  const prisma = new PrismaClient({ datasources: { db: { url: isolated.databaseUrl } } });
   try {
     await ensurePromptRegistry(prisma);
     await prisma.userProfile.upsert({
@@ -87,26 +84,42 @@ async function main() {
       data: { isDefault: false },
     });
 
-    const result = await runAiCompletion({
+    const result = await evaluateOpenResponse({
       prisma,
-      promptKind: 'hint',
-      maxOutputTokens: 200,
-      timeoutMs: 30_000,
-      meta: {
-        mode: 'TUTOR', skill: 'WRITING', objective: '返回一条通用英语写作提示',
-        targetLevel: 'B1', practiceQuestion: 'Write one sentence about a book you enjoyed.',
-      },
-      logMetadata: { purpose: 'provider-smoke', synthetic: true },
+      kind: 'diag_writing',
+      itemPrompt: 'Write 80–120 words about whether short daily study sessions are better than one long weekly session.',
+      rubricSummary: '任务回应：明确立场并完整回答；连贯与衔接：观点之间有逻辑连接；语言范围与准确性：句子结构和词汇支持观点。',
+      learnerAnswer: SYNTHETIC_ANSWER,
+      externalAiConsent: true,
     });
-    if (!result.ok || result.status !== 'OK') {
-      output('FAIL', { code: result.ok ? result.status : result.code, logId: result.logId ?? null });
+    if (!result.ok) {
+      output('FAIL', { code: result.code });
+      process.exitCode = 1;
+      return;
+    }
+    const validation = validateDiagnosticEvaluation(result.data, SYNTHETIC_ANSWER);
+    if (!validation.ok) {
+      output('FAIL', { code: 'INVALID_OUTPUT' });
+      process.exitCode = 1;
+      return;
+    }
+    const callLog = await prisma.aICallLog.findUnique({
+      where: { id: result.callLogId },
+      select: { inputTokens: true, outputTokens: true, estimatedCostUsd: true },
+    });
+    if (!callLog) {
+      output('FAIL', { code: 'CALL_LOG_MISSING' });
       process.exitCode = 1;
       return;
     }
     output('REAL_PROVIDER', {
-      provider: result.provider, model: result.model, logId: result.logId,
-      inputTokens: result.inputTokens, outputTokens: result.outputTokens,
-      estimatedCostUsd: result.estimatedCostUsd, synthetic: true,
+      provider: 'openai-compatible', model: result.modelId, logId: result.callLogId,
+      promptVersionId: result.promptVersionId, structuredSchemaValidated: true,
+      evidenceAnchored: true, synthetic: true,
+      inputTokens: callLog?.inputTokens ?? null,
+      outputTokens: callLog?.outputTokens ?? null,
+      estimatedCostUsd: callLog?.estimatedCostUsd ?? null,
+      latencyMs: result.latencyMs,
     });
   } finally {
     await prisma.$disconnect();

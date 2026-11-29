@@ -12,14 +12,17 @@
  */
 
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { PrismaClient, type Prisma } from '@prisma/client';
 
 import { createTestDb } from '@/lib/__tests__/helpers/testDb';
+import { createDiagnosticBaselineFixture } from '@/lib/__tests__/helpers/diagnosticBaseline';
 
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn(), revalidateTag: vi.fn() }));
 
-const { prisma, cleanup } = await createTestDb();
+const { prisma, cleanup, path: databasePath } = await createTestDb({ connectionLimit: 4 });
 
 const { previewReplanAction, confirmReplanAction } = await import('@/lib/actions/planner');
+const { previewReplan, confirmReplan } = await import('@/lib/services/replanPreview');
 const { applyCarryover, loadOverdueTasks } = await import('@/lib/services/carryoverApply');
 const { carryoverPolicy, carryoverTaskFingerprint } = await import('@/lib/domain/carryover');
 
@@ -34,6 +37,8 @@ const AS_OF_DONE_OVER = '2026-12-01';
 const AS_OF_LOCK_OVER = '2026-12-02';
 const AS_OF_TIMER = '2026-12-03';
 const AS_OF_CARRY_REPLAN = '2026-12-04';
+const AS_OF_BUDGET = '2026-12-05';
+const AS_OF_EVIDENCE = '2026-12-06';
 
 interface TaskSeed {
   id: string;
@@ -75,9 +80,24 @@ async function createTask(seed: TaskSeed) {
       movedToDate: seed.movedToDate ?? null,
     },
   });
+  if (seed.actualMinutes > 0) {
+    await prisma.studySession.create({
+      data: {
+        taskId: seed.id,
+        startedAt: new Date(`${seed.planDate}T01:00:00.000Z`),
+        endedAt: new Date(`${seed.planDate}T02:00:00.000Z`),
+        activeMinutes: seed.actualMinutes + 999,
+        terminatedReason: 'COMPLETED',
+        sessionDate: seed.planDate,
+        skill: seed.skill,
+        daySplits: { create: [{ date: seed.planDate, minutes: seed.actualMinutes }] },
+      },
+    });
+  }
 }
 
 beforeAll(async () => {
+  await createDiagnosticBaselineFixture(prisma, { active: true });
   await prisma.stage.create({
     data: {
       id: STAGE_ID,
@@ -103,6 +123,8 @@ beforeAll(async () => {
       { date: AS_OF_LOCK_OVER, plannedAvailableMinutes: 10, isRestDay: false, source: 'USER' },
       { date: AS_OF_TIMER, plannedAvailableMinutes: 60, isRestDay: false, source: 'USER' },
       { date: AS_OF_CARRY_REPLAN, plannedAvailableMinutes: 100, isRestDay: false, source: 'USER' },
+      { date: AS_OF_BUDGET, plannedAvailableMinutes: 60, isRestDay: false, source: 'USER' },
+      { date: AS_OF_EVIDENCE, plannedAvailableMinutes: 60, isRestDay: false, source: 'USER' },
     ],
   });
 
@@ -132,6 +154,9 @@ beforeAll(async () => {
   await createTask({ id: 'task-done-over-todo', planDate: AS_OF_DONE_OVER, module: 'WRITING', skill: 'WRITING', plannedMinutes: 30, actualMinutes: 0, status: 'TODO', sortOrder: 1 });
   await createTask({ id: 'task-lock-over', planDate: AS_OF_LOCK_OVER, module: 'READING', skill: 'READING', plannedMinutes: 20, actualMinutes: 0, status: 'TODO', movedCount: 1, movedToDate: AS_OF_LOCK_OVER, sortOrder: 0 });
   await createTask({ id: 'task-timer', planDate: AS_OF_TIMER, module: 'READING', skill: 'READING', plannedMinutes: 30, actualMinutes: 0, status: 'TODO', sortOrder: 0 });
+  await createTask({ id: 'task-budget-a', planDate: AS_OF_BUDGET, module: 'READING', skill: 'READING', plannedMinutes: 30, actualMinutes: 0, status: 'TODO', sortOrder: 0 });
+  await createTask({ id: 'task-budget-b', planDate: AS_OF_BUDGET, module: 'WRITING', skill: 'WRITING', plannedMinutes: 20, actualMinutes: 0, status: 'TODO', sortOrder: 1 });
+  await createTask({ id: 'task-evidence', planDate: AS_OF_EVIDENCE, module: 'READING', skill: 'READING', plannedMinutes: 30, actualMinutes: 0, status: 'TODO', sortOrder: 0 });
 });
 
 afterAll(async () => {
@@ -207,6 +232,33 @@ describe('T08 重排预览/确认（AC-10）', () => {
     });
     expect(confirm.ok).toBe(false);
     if (!confirm.ok) expect(confirm.code).toBe('CONFLICT');
+  });
+
+  it('预览后证据输入变化会使完整快照令牌失效，且零写入', async () => {
+    const preview = await previewReplanAction({ planDate: AS_OF_EVIDENCE, newBudgetMinutes: 30 });
+    expect(preview.ok).toBe(true);
+    if (!preview.ok) return;
+    await prisma.evidenceRecord.create({
+      data: {
+        skill: 'READING',
+        evidenceType: 'PRACTICE',
+        assistanceLevel: 'A0',
+        score: 1,
+        outputText: '预览后新增的有效阅读证据',
+        conditionJson: JSON.stringify({ toolsAllowed: [] }),
+        createdAt: new Date(`${AS_OF_EVIDENCE}T12:00:00.000Z`),
+      },
+    });
+    const versionsBefore = await prisma.planVersion.count({ where: { planDate: AS_OF_EVIDENCE } });
+    const snapshotsBefore = await prisma.planningSnapshot.count({ where: { purpose: 'REPLAN', asOfDate: AS_OF_EVIDENCE } });
+    const confirmed = await confirmReplanAction({
+      planDate: AS_OF_EVIDENCE, newBudgetMinutes: 30,
+      previewToken: preview.data.previewToken, idempotencyKey: 'evidence-conflict-key',
+    });
+    expect(confirmed.ok).toBe(false);
+    if (!confirmed.ok) expect(confirmed.code).toBe('CONFLICT');
+    expect(await prisma.planVersion.count({ where: { planDate: AS_OF_EVIDENCE } })).toBe(versionsBefore);
+    expect(await prisma.planningSnapshot.count({ where: { purpose: 'REPLAN', asOfDate: AS_OF_EVIDENCE } })).toBe(snapshotsBefore);
   });
 
   it('⑤ 确认后恰好 1 条 PlanVersion(changeSource=REPLAN, idempotencyKey)', async () => {
@@ -394,6 +446,47 @@ describe('T08 重排预览/确认（AC-10）', () => {
     expect(await prisma.planVersion.count({ where: { planDate: AS_OF_IDEM } })).toBe(versionsBefore);
   });
 
+  it('显式新预算在预览/确认共用 resolver，确认后持久化日预算并保存同一快照 ID', async () => {
+    const budgetBefore = await prisma.dailyBudget.findUniqueOrThrow({ where: { date: AS_OF_BUDGET } });
+    const snapshotsBefore = await prisma.planningSnapshot.count();
+    const value = await previewReplan({ planDate: AS_OF_BUDGET, newBudgetMinutes: 15 });
+    expect(value.ok, value.ok ? undefined : value.error).toBe(true);
+    if (!value.ok) return;
+    expect(value.data.diff.summary.budget).toBe(15);
+    expect(value.data.diff.summary.budgetBefore).toBe(60);
+    expect(await prisma.dailyBudget.findUniqueOrThrow({ where: { date: AS_OF_BUDGET } })).toEqual(budgetBefore);
+    expect(await prisma.planningSnapshot.count()).toBe(snapshotsBefore);
+
+    const changed = await confirmReplan({
+      planDate: AS_OF_BUDGET,
+      newBudgetMinutes: 30,
+      previewToken: value.data.previewToken,
+      idempotencyKey: 'budget-changed-key',
+    });
+    expect(changed.ok).toBe(false);
+    if (!changed.ok) expect(changed.code).toBe('CONFLICT');
+    expect(await prisma.planningSnapshot.count()).toBe(snapshotsBefore);
+
+    const result = await confirmReplan({
+      planDate: AS_OF_BUDGET,
+      newBudgetMinutes: 15,
+      previewToken: value.data.previewToken,
+      idempotencyKey: 'budget-explicit-key',
+    });
+    expect(result.ok, result.ok ? undefined : result.error).toBe(true);
+    if (!result.ok) return;
+    expect(await prisma.dailyBudget.findUniqueOrThrow({ where: { date: AS_OF_BUDGET } })).toMatchObject({
+      plannedAvailableMinutes: 15,
+      isRestDay: false,
+      source: 'USER',
+    });
+    const version = await prisma.planVersion.findUniqueOrThrow({ where: { idempotencyKey: 'budget-explicit-key' } });
+    expect(version.budgetMinutes).toBe(15);
+    expect(version.snapshotId).toBe(value.data.snapshotId);
+    const snapshot = await prisma.planningSnapshot.findUniqueOrThrow({ where: { id: value.data.snapshotId } });
+    expect(JSON.parse(snapshot.budgetJson ?? '{}')).toMatchObject({ minutes: 15, isRestDay: false, source: 'USER' });
+  });
+
   it('滚存 60 分钟计划/20 分钟实际 → 40/0 后重排只扣 40 分钟尾巴', async () => {
     await prisma.planTask.deleteMany();
     await prisma.studySession.deleteMany();
@@ -418,6 +511,7 @@ describe('T08 重排预览/确认（AC-10）', () => {
       targetDate: AS_OF_CARRY_REPLAN,
       decisions: policy.decisions,
       expectedFingerprint: carryoverTaskFingerprint(overdue),
+      budgetMinutes: 200,
     });
     expect(applied.ok).toBe(true);
     const carried = await prisma.planTask.findUniqueOrThrow({ where: { id: 'task-carry-replan' } });
@@ -440,5 +534,96 @@ describe('T08 重排预览/确认（AC-10）', () => {
     expect(result.ok).toBe(true);
     const version = await prisma.planVersion.findUniqueOrThrow({ where: { idempotencyKey: 'carry-replan-key' } });
     expect(JSON.parse(version.afterSnapshot ?? '{}')).toMatchObject({ totalMinutes: 100 });
+  });
+
+  it('预览后跨连接证据写入使重排事务内版本校验失败，任务、版本和快照零增量', async () => {
+    const planDate = '2026-12-09';
+    await prisma.dailyBudget.create({
+      data: { date: planDate, plannedAvailableMinutes: 60, isRestDay: false, source: 'USER' },
+    });
+    await createTask({
+      id: 'task-replan-revision-race', planDate, module: 'READING', skill: 'READING',
+      plannedMinutes: 30, actualMinutes: 0, status: 'TODO', sortOrder: 0,
+    });
+    const preview = await previewReplanAction({ planDate, newBudgetMinutes: 60 });
+    expect(preview.ok).toBe(true);
+    if (!preview.ok) return;
+    expect(preview.data.diff.hasChanges).toBe(true);
+    const tasksBefore = await prisma.planTask.findMany({ where: { planDate }, orderBy: { id: 'asc' } });
+    const versionsBefore = await prisma.planVersion.count();
+    const snapshotsBefore = await prisma.planningSnapshot.count();
+    const external = new PrismaClient({ datasources: { db: { url: `file:${databasePath}?connection_limit=4` } } });
+    const originalTransaction = prisma.$transaction.bind(prisma);
+    let injectedEvidenceId: string | undefined;
+    const transactionSpy = vi.spyOn(prisma, '$transaction').mockImplementationOnce((async (
+      callback: (tx: Prisma.TransactionClient) => Promise<unknown>,
+    ) => {
+      const evidence = await external.evidenceRecord.create({
+        data: {
+          skill: 'READING', evidenceType: 'PRACTICE', assistanceLevel: 'A0', score: 1,
+          outputText: '重排确认事务开始前由其他连接提交的有效证据',
+          conditionJson: JSON.stringify({ toolsAllowed: [] }),
+          createdAt: new Date(`${planDate}T12:00:00.000Z`),
+        },
+        select: { id: true },
+      });
+      injectedEvidenceId = evidence.id;
+      return originalTransaction(callback);
+    }) as typeof prisma.$transaction);
+    try {
+      const result = await confirmReplanAction({
+        planDate, newBudgetMinutes: 60,
+        previewToken: preview.data.previewToken,
+        idempotencyKey: 'replan-revision-race-key',
+      });
+      expect(result).toMatchObject({ ok: false, code: 'CONFLICT' });
+      expect(injectedEvidenceId).toBeTruthy();
+      expect(await external.evidenceRecord.findUnique({ where: { id: injectedEvidenceId! } })).not.toBeNull();
+      expect(await prisma.planTask.findMany({ where: { planDate }, orderBy: { id: 'asc' } })).toEqual(tasksBefore);
+      expect(await prisma.planVersion.count()).toBe(versionsBefore);
+      expect(await prisma.planningSnapshot.count()).toBe(snapshotsBefore);
+    } finally {
+      transactionSpy.mockRestore();
+      await external.$disconnect();
+    }
+  });
+
+  it('重排预览绑定已确认基线，基线变化或无基线时拒绝确认', async () => {
+    const preview = await previewReplan({ planDate: AS_OF_CARRY_REPLAN, newBudgetMinutes: 80 });
+    expect(preview.ok, preview.ok ? undefined : preview.error).toBe(true);
+    if (!preview.ok) return;
+    const baseline = await prisma.placementReport.findFirstOrThrow({
+      where: { status: 'ACTIVE_BASELINE', confirmedAt: { not: null } },
+    });
+    const tasksBefore = await prisma.planTask.findMany({ where: { planDate: AS_OF_CARRY_REPLAN }, orderBy: { id: 'asc' } });
+    const versionsBefore = await prisma.planVersion.count();
+    await prisma.placementReport.update({ where: { id: baseline.id }, data: { status: 'SUPERSEDED' } });
+    const replacement = await createDiagnosticBaselineFixture(prisma, { active: true });
+
+    const changed = await confirmReplan({
+      planDate: AS_OF_CARRY_REPLAN,
+      newBudgetMinutes: 80,
+      previewToken: preview.data.previewToken,
+      idempotencyKey: 'replan-baseline-changed',
+    });
+    expect(changed.ok).toBe(false);
+    if (!changed.ok) expect(changed.code).toBe('CONFLICT');
+    expect(await prisma.planTask.findMany({ where: { planDate: AS_OF_CARRY_REPLAN }, orderBy: { id: 'asc' } })).toEqual(tasksBefore);
+    expect(await prisma.planVersion.count()).toBe(versionsBefore);
+
+    await prisma.placementReport.update({ where: { id: replacement.reportId }, data: { status: 'SUPERSEDED' } });
+    try {
+      const missing = await confirmReplan({
+        planDate: AS_OF_CARRY_REPLAN,
+        newBudgetMinutes: 80,
+        previewToken: preview.data.previewToken,
+        idempotencyKey: 'replan-baseline-missing',
+      });
+      expect(missing.ok).toBe(false);
+      if (!missing.ok) expect(missing.code).toBe('PRECONDITION');
+      expect(await prisma.planVersion.count()).toBe(versionsBefore);
+    } finally {
+      await createDiagnosticBaselineFixture(prisma, { active: true });
+    }
   });
 });

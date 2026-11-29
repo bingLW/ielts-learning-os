@@ -26,6 +26,7 @@ import {
 } from '@/lib/schema/material';
 import { nullIfEmpty } from '@/lib/schema/common';
 import { deleteMaterialWithCascade } from '@/lib/services/materialDeletion';
+import { MaterialDeletionConflictError } from '@/lib/services/fileDeletionRetry';
 import type { ActionResult } from '@/lib/types';
 import { cloneMaterialFromExisting } from '@/lib/materials/clone';
 import { createLocalId } from '@/lib/materials/id';
@@ -359,7 +360,13 @@ export async function deleteMaterialAction(
   if (!parsed.success) return failValidation(parsed.error);
 
   const materialId = parsed.data.materialId;
-  const result = await deleteMaterialWithCascade(materialId);
+  let result;
+  try {
+    result = await deleteMaterialWithCascade(materialId);
+  } catch (error) {
+    if (error instanceof MaterialDeletionConflictError) return fail('PRECONDITION', error.message);
+    throw error;
+  }
   if (!result) return fail('NOT_FOUND', '材料不存在或已被删除');
 
   revalidateMaterialPaths(materialId);

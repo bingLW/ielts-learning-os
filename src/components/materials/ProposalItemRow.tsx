@@ -13,7 +13,6 @@
 
 import { useState } from 'react';
 import { Icon } from '@/components/ui/Icon';
-import { updateProposalItemAction } from '@/lib/actions/materialPack';
 import type { ProposalItemDto } from '@/lib/queries/materials';
 
 const FIELD =

@@ -13,10 +13,11 @@ import { describe, expect, it } from 'vitest';
 import {
   GAP_MIN_SEVERITY,
   computeGapSeverity,
+  deriveGapDirection,
   splitGapsAndUncertainty,
   type SkillGapSignal,
 } from '../skillGap';
-import { PROFILE_REVIEW_DAYS, WEAKNESS_MIN_QUESTIONS } from '../../constants';
+import { PROFILE_REVIEW_DAYS, READINESS_COVERAGE_MIN, WEAKNESS_MIN_QUESTIONS } from '../../constants';
 
 /** 一个"证据充分、确实弱"的基线信号（会判成 GAP）。 */
 function signal(over: Partial<SkillGapSignal> = {}): SkillGapSignal {
@@ -143,11 +144,86 @@ describe('S6 / S7：严重度下限', () => {
 });
 
 describe('severity 公式（§2.2.1）', () => {
-  it('覆盖未知按 0.5 记（既不奖励也不惩罚），不是按 0', () => {
-    const known = computeGapSeverity(signal({ coverageRatio: 0 }));
-    const unknown = computeGapSeverity(signal({ coverageRatio: null }));
-    expect(unknown).toBeLessThan(known);
-    expect(unknown).toBeGreaterThan(computeGapSeverity(signal({ coverageRatio: 1 })));
+  const unknownValues = [null, undefined, NaN, Infinity, -Infinity] as const;
+
+  it.each([
+    { name: 'accuracyDelta 已知负值', over: { accuracyDelta: -0.1 }, expected: 0.225 },
+    { name: 'accuracyDelta 已知 0', over: { accuracyDelta: 0 }, expected: 0.225 },
+    { name: 'accuracyDelta 已知正值', over: { accuracyDelta: 0.125 }, expected: 0.45 },
+    { name: 'coverageRatio 已知 0', over: { coverageRatio: 0 }, expected: 0.575 },
+    { name: 'coverageRatio 已知 1', over: { coverageRatio: 1 }, expected: 0.325 },
+    { name: 'coverageRatio 已知中间值', over: { coverageRatio: 0.5 }, expected: 0.45 },
+    { name: 'repeatedErrorCount 已知 0', over: { repeatedErrorCount: 0 }, expected: 0.35 },
+    {
+      name: 'repeatedErrorCount 已知正值',
+      over: { repeatedErrorCount: WEAKNESS_MIN_QUESTIONS * 2 },
+      expected: 0.55,
+    },
+  ] satisfies Array<{ name: string; over: Partial<SkillGapSignal>; expected: number }>)(
+    '$name → 按实际缺口折算',
+    ({ over, expected }) => {
+      const actual = computeGapSeverity(signal({
+        accuracyDelta: 0.125,
+        coverageRatio: 0.5,
+        repeatedErrorCount: 10,
+        freshnessDays: 0,
+        ...over,
+      }));
+      expect(actual).toBeCloseTo(expected, 10);
+    },
+  );
+
+  it.each(
+    (['accuracyDelta', 'coverageRatio', 'repeatedErrorCount'] as const).flatMap((field) =>
+      unknownValues.map((value) => ({ field, value })),
+    ),
+  )('$field = $value → 未知值不参与计算，按其余已知因子归一化', ({ field, value }) => {
+    const actual = computeGapSeverity(signal({
+      accuracyDelta: 0.125,
+      coverageRatio: 0.5,
+      repeatedErrorCount: 10,
+      freshnessDays: 0,
+      [field]: value,
+    }));
+    // 其余两个已知缺口因子都是 0.5，归一化到缺口项总权重 0.9 后为 0.45。
+    expect(actual).toBeCloseTo(0.45, 10);
+  });
+
+  it('已知 accuracyDelta=0 与未知严格区分：0 占据权重，未知不占据权重', () => {
+    const knownZero = computeGapSeverity(signal({
+      accuracyDelta: 0,
+      coverageRatio: 0.5,
+      repeatedErrorCount: 10,
+      freshnessDays: 0,
+    }));
+    const unknown = computeGapSeverity(signal({
+      accuracyDelta: null,
+      coverageRatio: 0.5,
+      repeatedErrorCount: 10,
+      freshnessDays: 0,
+    }));
+    expect(knownZero).toBeCloseTo(0.225, 10);
+    expect(unknown).toBeCloseTo(0.45, 10);
+    expect(unknown).not.toBe(knownZero);
+  });
+
+  it.each(unknownValues)('三项缺口因子均为 %s 时没有严重度依据，即使画像过期也不制造 GAP', (value) => {
+    expect(computeGapSeverity(signal({
+      accuracyDelta: value,
+      coverageRatio: value,
+      repeatedErrorCount: value,
+      freshnessDays: 180,
+    }))).toBe(0);
+  });
+
+  it('全部已知时保持原四项加权公式', () => {
+    expect(computeGapSeverity(signal())).toBeCloseTo(
+      0.45 * 0.8
+        + 0.25 * (1 - 0.4)
+        + 0.2 * (8 / (WEAKNESS_MIN_QUESTIONS * 2))
+        + 0.1 * (5 / 180),
+      10,
+    );
   });
 
   it('四项都在 0..1，结果不会越界', () => {
@@ -210,28 +286,28 @@ describe('missingEvidence：来自 suggestProfileConfidence，不在这里重判
 });
 
 describe('「不知道」不得当成「确认为无」（本轮修复的 bug 本体）', () => {
-  it('accuracyDelta === null → 按 0.5 记，不是 0', () => {
-    const unknown = computeGapSeverity(signal({ accuracyDelta: null, coverageRatio: null, repeatedErrorCount: null }));
-    const knownGood = computeGapSeverity(signal({ accuracyDelta: 0, coverageRatio: null, repeatedErrorCount: null }));
-    expect(unknown).toBeGreaterThan(knownGood);
-    // 0.45×0.5 + 0.25×0.5 + 0.20×0.5 + 0.10×(5/180)
-    expect(unknown).toBeCloseTo(0.45 * 0.5 + 0.25 * 0.5 + 0.2 * 0.5 + 0.1 * (5 / 180), 5);
-  });
+  it.each([null, NaN, Infinity, -Infinity])(
+    'accuracyDelta = %s 时按未知处理，不与已知 0 混为同一严重度',
+    (accuracyDelta) => {
+      const unknown = computeGapSeverity(signal({
+        accuracyDelta,
+        coverageRatio: 0.5,
+        repeatedErrorCount: 10,
+        freshnessDays: 0,
+      }));
+      const knownGood = computeGapSeverity(signal({
+        accuracyDelta: 0,
+        coverageRatio: 0.5,
+        repeatedErrorCount: 10,
+        freshnessDays: 0,
+      }));
+      expect(unknown).toBeCloseTo(0.45, 10);
+      expect(knownGood).toBeCloseTo(0.225, 10);
+      expect(unknown).toBeGreaterThan(knownGood);
+    },
+  );
 
-  it('accuracyDelta <= 0 仍是 0（已知不差是真信号，不能一并改成 0.5）', () => {
-    expect(computeGapSeverity(signal({ accuracyDelta: -0.1 }))).toBe(
-      computeGapSeverity(signal({ accuracyDelta: 0 })),
-    );
-  });
-
-  it('repeatedErrorCount：null → 0.5，0 → 0（两者必须可区分）', () => {
-    const notCounted = computeGapSeverity(signal({ repeatedErrorCount: null }));
-    const countedZero = computeGapSeverity(signal({ repeatedErrorCount: 0 }));
-    expect(notCounted).toBeGreaterThan(countedZero);
-    expect(notCounted - countedZero).toBeCloseTo(0.2 * 0.5, 5);
-  });
-
-  it('20 条证据、5 天前、HIGH 置信度的真实缺口不会被 S6 静默抑制', () => {
+  it('20 条证据、5 天前、HIGH 置信度但三项缺口因子都未知时不得判成 GAP', () => {
     const result = splitGapsAndUncertainty([
       signal({
         profileConfidence: 'HIGH',
@@ -239,15 +315,32 @@ describe('「不知道」不得当成「确认为无」（本轮修复的 bug �
         evidenceQuestions: 20,
         independentCount: 12,
         freshnessDays: 5,
-        // 服务层在 T02 阶段就是这两个值
         accuracyDelta: null,
         coverageRatio: null,
         repeatedErrorCount: null,
       }),
     ]);
-    expect(result.gaps, '缺口池不能因为"没统计过"就变空').toHaveLength(1);
-    expect(result.suppressed).toHaveLength(0);
-    expect(result.gaps[0].severity).toBeGreaterThan(GAP_MIN_SEVERITY);
+    expect(result.gaps, '没有已知缺口依据时不能凭未知值发射弱项').toHaveLength(0);
+    expect(result.suppressed).toHaveLength(1);
+    expect(result.suppressed[0].why).toContain('严重度 0.000');
+  });
+
+  it('NaN 覆盖率不得被 clamp 成 0 后伪装成完整覆盖缺口', () => {
+    const unknown = computeGapSeverity(signal({
+      accuracyDelta: 0,
+      coverageRatio: NaN,
+      repeatedErrorCount: 0,
+      freshnessDays: 0,
+    }));
+    const knownZeroCoverage = computeGapSeverity(signal({
+      accuracyDelta: 0,
+      coverageRatio: 0,
+      repeatedErrorCount: 0,
+      freshnessDays: 0,
+    }));
+    expect(unknown).toBe(0);
+    expect(knownZeroCoverage).toBeCloseTo(0.25, 10);
+    expect(unknown).not.toBe(knownZeroCoverage);
   });
 });
 
@@ -275,5 +368,50 @@ describe('C-H：DTO 必须携带判定输入（不落库，但不许抹平）', 
 
     const unknown = splitGapsAndUncertainty([signal({ independentCount: 0, evidenceQuestions: 0 })]);
     expect(unknown.unknowns[0].evidenceQuestions).toBe(0);
+  });
+});
+
+describe('C-H：缺口方向与相对正确率进入 DTO 和快照输入', () => {
+  it.each([
+    { value: 0.2, expected: 0.2 },
+    { value: 0, expected: 0 },
+    { value: -0.1, expected: -0.1 },
+    { value: null, expected: null },
+    { value: NaN, expected: null },
+    { value: Infinity, expected: null },
+  ])('accuracyDelta=$value 保留有限值，非法值归一为 null', ({ value, expected }) => {
+    const result = splitGapsAndUncertainty([signal({ accuracyDelta: value })]);
+    expect(result.gaps[0].accuracyDelta).toBe(expected);
+  });
+
+  it.each([
+    { value: 0, expected: 'COVERAGE' },
+    { value: READINESS_COVERAGE_MIN - 0.001, expected: 'COVERAGE' },
+    { value: READINESS_COVERAGE_MIN, expected: 'SEVERITY' },
+    { value: 1, expected: 'SEVERITY' },
+    { value: null, expected: 'UNKNOWN' },
+    { value: NaN, expected: 'UNKNOWN' },
+    { value: Infinity, expected: 'UNKNOWN' },
+    { value: -0.1, expected: 'UNKNOWN' },
+    { value: 1.1, expected: 'UNKNOWN' },
+  ])('coverageRatio=$value 的方向为 $expected', ({ value, expected }) => {
+    expect(deriveGapDirection(value)).toBe(expected);
+    const result = splitGapsAndUncertainty([signal({ coverageRatio: value })]);
+    expect(result.gaps[0].gapDirection).toBe(expected);
+    expect(result.gaps[0].coverageRatio).toBe(
+      typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 1 ? value : null,
+    );
+  });
+
+  it('UNCERTAINTY / UNKNOWN 也保留方向与 accuracyDelta', () => {
+    const uncertain = splitGapsAndUncertainty([
+      signal({ profileConfidence: 'LOW', accuracyDelta: 0, coverageRatio: 0.2 }),
+    ]);
+    expect(uncertain.uncertainties[0]).toMatchObject({ accuracyDelta: 0, gapDirection: 'COVERAGE' });
+
+    const unknown = splitGapsAndUncertainty([
+      signal({ independentCount: 0, accuracyDelta: null, coverageRatio: null }),
+    ]);
+    expect(unknown.unknowns[0]).toMatchObject({ accuracyDelta: null, gapDirection: 'UNKNOWN' });
   });
 });

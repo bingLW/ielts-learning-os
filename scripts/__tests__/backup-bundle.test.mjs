@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
+import { normalizeLocalUploadReference } from '../backup-bundle.mjs';
 
 const project = resolve(fileURLToPath(new URL('..', import.meta.url)), '..');
 const helper = join(project, 'scripts/backup-bundle.mjs');
@@ -52,6 +54,12 @@ function isolatedDatabase(root, checksumOverrides = {}) {
   }).join(',\n');
   sq(db, `
     CREATE TABLE "AppMigration"("id" TEXT PRIMARY KEY, "version" TEXT UNIQUE, "checksum" TEXT, "appliedAt" TEXT, "note" TEXT);
+    CREATE TABLE "AudioAsset"("id" TEXT PRIMARY KEY,"filePath" TEXT,"sizeBytes" INTEGER,"sha256" TEXT);
+    CREATE TABLE "RecordingAsset"("id" TEXT PRIMARY KEY,"filePath" TEXT,"sizeBytes" INTEGER,"sha256" TEXT);
+    CREATE TABLE "DiagnosticAsset"("id" TEXT PRIMARY KEY,"storagePath" TEXT,"sizeBytes" INTEGER,"sha256" TEXT);
+    CREATE TABLE "MaterialAsset"("id" TEXT PRIMARY KEY,"relativePath" TEXT,"sizeBytes" INTEGER,"sha256" TEXT);
+    CREATE TABLE "EvidenceAttachment"("id" TEXT PRIMARY KEY,"fileUri" TEXT,"sizeBytes" INTEGER,"checksum" TEXT);
+    CREATE TABLE "LearningOutput"("id" TEXT PRIMARY KEY,"uri" TEXT);
     INSERT INTO "AppMigration" VALUES ${rows};
   `);
   assert.equal(existsSync(missingDb), false, '测试账本构造不得创建 checksum-only 数据库');
@@ -71,6 +79,16 @@ test('所有迁移脚本的 checksum-only 模式不读/写数据库', (t) => {
     assert.ok(checksum.length >= 16, `${name} checksum 长度无效`);
   }
   assert.equal(existsSync(missingDb), false, 'checksum-only 不得创建数据库');
+});
+
+test('本地附件路径规范化拒绝绝对路径、URI 与穿越，并忽略外部 URL', () => {
+  for (const value of ['/tmp/escape.wav', 'C:\\escape.wav', '../escape.wav', 'audio/../../escape.wav', 'audio\\escape.wav', 'file:///tmp/escape.wav', 'data:audio/wav;base64,AAAA', 'ftp://example.com/audio.wav']) {
+    assert.throws(() => normalizeLocalUploadReference(value), /拒绝|路径穿越|不安全/, `${value} 必须被拒绝`);
+  }
+  assert.equal(normalizeLocalUploadReference('https://example.com/audio.wav'), null);
+  assert.equal(normalizeLocalUploadReference('http://example.com/audio.wav'), null);
+  assert.equal(normalizeLocalUploadReference('storage/uploads/audio/sample.wav', { prefixed: true }), 'audio/sample.wav');
+  assert.equal(normalizeLocalUploadReference('audio/sample.wav'), 'audio/sample.wav');
 });
 
 test('createBundle 在 uploads 缺失时失败且不发布产物', (t) => {
@@ -114,6 +132,161 @@ test('合法空 uploads 被明确记录并能恢复到空目录', (t) => {
   assert.equal(existsSync(restoredUploads), true, '空 uploads 目录必须存在');
   assert.deepEqual(readdirSync(restoredUploads), []);
   assert.equal(sq(join(target, 'prisma/dev.db'), 'PRAGMA integrity_check;'), 'ok');
+});
+
+test('createBundle 拒绝数据库引用但 uploads 中缺失的文件', (t) => {
+  const root = temporaryRoot(t);
+  const db = isolatedDatabase(root);
+  const uploads = join(root, 'storage/uploads');
+  mkdirSync(uploads, { recursive: true });
+  sq(db, ' INSERT INTO "AudioAsset" VALUES(\'audio-missing\',\'audio/missing.wav\',12,NULL);');
+  const output = join(root, 'missing-reference.tar');
+
+  const result = createBundle(db, uploads, output);
+  assert.notEqual(result.status, 0, '数据库引用缺失时必须拒绝备份');
+  assert.match(result.stderr, /业务附件引用文件不存在：.*AudioAsset/);
+  assert.equal(existsSync(output), false);
+  assert.equal(existsSync(`${output}.sha256`), false);
+});
+
+test('createBundle 拒绝业务引用大小不一致', (t) => {
+  const root = temporaryRoot(t);
+  const db = isolatedDatabase(root);
+  const uploads = join(root, 'storage/uploads');
+  mkdirSync(uploads, { recursive: true });
+  const bytes = Buffer.from('known attachment');
+  writeFileSync(join(uploads, 'known.bin'), bytes);
+  sq(db, ` INSERT INTO "AudioAsset" VALUES('audio-size','known.bin',${bytes.length + 1},'${createHash('sha256').update(bytes).digest('hex')}');`);
+  const output = join(root, 'size-mismatch.tar');
+
+  const result = createBundle(db, uploads, output);
+  assert.notEqual(result.status, 0, '业务引用大小不一致时必须拒绝备份');
+  assert.match(result.stderr, /业务附件引用大小不一致：.*AudioAsset/);
+  assert.equal(existsSync(output), false);
+});
+
+test('createBundle 拒绝业务引用 sha256 不符', (t) => {
+  const root = temporaryRoot(t);
+  const db = isolatedDatabase(root);
+  const uploads = join(root, 'storage/uploads');
+  mkdirSync(uploads, { recursive: true });
+  const bytes = Buffer.from('known attachment');
+  writeFileSync(join(uploads, 'known.bin'), bytes);
+  const wrongHash = '0'.repeat(64);
+  assert.notEqual(wrongHash, createHash('sha256').update(bytes).digest('hex'));
+  sq(db, ` INSERT INTO "AudioAsset" VALUES('audio-hash','known.bin',${bytes.length},'${wrongHash}');`);
+  const output = join(root, 'hash-mismatch.tar');
+
+  const result = createBundle(db, uploads, output);
+  assert.notEqual(result.status, 0, '业务引用 sha256 不符时必须拒绝备份');
+  assert.match(result.stderr, /业务附件引用 sha256 不符：.*AudioAsset/);
+  assert.equal(existsSync(output), false);
+});
+
+test('六类业务引用、外部 URL 与孤儿报告可共存', (t) => {
+  const root = temporaryRoot(t);
+  const db = isolatedDatabase(root);
+  const uploads = join(root, 'storage/uploads');
+  mkdirSync(join(uploads, 'audio'), { recursive: true });
+  mkdirSync(join(uploads, 'materials'), { recursive: true });
+  const bytes = Buffer.from('shared attachment');
+  const hash = createHash('sha256').update(bytes).digest('hex');
+  writeFileSync(join(uploads, 'audio/sample.wav'), bytes);
+  writeFileSync(join(uploads, 'materials/sample.txt'), bytes);
+  const orphan = Buffer.from('retain me');
+  writeFileSync(join(uploads, 'orphan.bin'), orphan);
+  sq(db, `
+    INSERT INTO "AudioAsset" VALUES('audio-local','audio/sample.wav',${bytes.length},'${hash}');
+    INSERT INTO "AudioAsset" VALUES('audio-external','https://example.com/audio.wav',NULL,NULL);
+    INSERT INTO "RecordingAsset" VALUES('recording-local','audio/sample.wav',${bytes.length},'${hash}');
+    INSERT INTO "DiagnosticAsset" VALUES('diagnostic-local','audio/sample.wav',${bytes.length},'${hash}');
+    INSERT INTO "MaterialAsset" VALUES('material-local','materials/sample.txt',${bytes.length},'${hash}');
+    INSERT INTO "EvidenceAttachment" VALUES('evidence-local','storage/uploads/audio/sample.wav',${bytes.length},'${hash}');
+    INSERT INTO "EvidenceAttachment" VALUES('evidence-external','https://example.com/evidence.pdf',999,'not-a-local-hash');
+    INSERT INTO "LearningOutput" VALUES('output-local','storage/uploads/materials/sample.txt');
+  `);
+  const bundle = join(root, 'references.tar');
+
+  const created = createBundle(db, uploads, bundle);
+  assert.equal(created.status, 0, created.stderr);
+  assert.match(created.stdout, /CHECKED attachments references=6 referenced_files=2 orphans=1/);
+  assert.match(created.stdout, new RegExp(`ORPHAN storage\\/uploads\\/orphan\\.bin size=${orphan.length}`));
+  const manifest = JSON.parse(execFileSync('/usr/bin/tar', ['-xOf', bundle, 'manifest.json'], { encoding: 'utf8' }));
+  assert.deepEqual(manifest.attachmentConsistency, {
+    referenceCount: 6,
+    referencedFiles: ['audio/sample.wav', 'materials/sample.txt'],
+    orphanCount: 1,
+    orphanFiles: [{ path: 'orphan.bin', size: orphan.length }],
+  });
+
+  const restored = spawnSync('/bin/bash', [restoreScript, bundle], {
+    cwd: project, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024,
+    env: { ...process.env, NODE_BIN: process.execPath, IELTS_DB_PATH: '' },
+  });
+  assert.equal(restored.status, 0, restored.stderr);
+  assert.match(restored.stdout, /VERIFIED attachments references=6 referenced_files=2 orphans=1/);
+  const target = restored.stdout.match(/^RESTORED target=(.+)$/m)?.[1];
+  assert.ok(target?.startsWith('/tmp/ielts-restore-'));
+  t.after(() => rmSync(target, { recursive: true, force: true }));
+  assert.deepEqual(readFileSync(join(target, 'storage/uploads/orphan.bin')), orphan, '孤儿只能报告，不得删除');
+});
+
+for (const table of ['AudioAsset', 'RecordingAsset', 'DiagnosticAsset', 'MaterialAsset', 'EvidenceAttachment', 'LearningOutput']) {
+  test(`createBundle 在缺少必需表 ${table} 时失败`, (t) => {
+    const root = temporaryRoot(t);
+    const db = isolatedDatabase(root);
+    sq(db, `DROP TABLE "${table}";`);
+    const uploads = join(root, 'storage/uploads');
+    mkdirSync(uploads, { recursive: true });
+    const output = join(root, `missing-${table}.tar`);
+    const result = createBundle(db, uploads, output);
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, new RegExp(`缺少必需表：${table}`));
+    assert.equal(existsSync(output), false);
+  });
+}
+
+test('createBundle 在必需附件路径列缺失时失败', (t) => {
+  const root = temporaryRoot(t);
+  const db = isolatedDatabase(root);
+  sq(db, 'ALTER TABLE "AudioAsset" RENAME TO "AudioAssetOld"; CREATE TABLE "AudioAsset"("id" TEXT PRIMARY KEY,"sizeBytes" INTEGER,"sha256" TEXT);');
+  const uploads = join(root, 'storage/uploads');
+  mkdirSync(uploads, { recursive: true });
+  const output = join(root, 'missing-path-column.tar');
+  const result = createBundle(db, uploads, output);
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /缺少必需列：AudioAsset\.filePath/);
+  assert.equal(existsSync(output), false);
+});
+
+test('createBundle 在迁移账本缺行时拒绝发布', (t) => {
+  const root = temporaryRoot(t);
+  const db = isolatedDatabase(root);
+  sq(db, 'DELETE FROM "AppMigration" WHERE version=(SELECT min(version) FROM "AppMigration");');
+  const uploads = join(root, 'storage/uploads');
+  mkdirSync(uploads, { recursive: true });
+  const output = join(root, 'missing-migration.tar');
+  const result = createBundle(db, uploads, output);
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /版本不兼容|migrations=/);
+  assert.equal(existsSync(output), false);
+  assert.equal(existsSync(`${output}.sha256`), false);
+  assert.deepEqual(readdirSync(root).filter((name) => name.startsWith('.ielts-backup-publish-')), [], '失败备份不得遗留发布暂存目录');
+});
+
+test('createBundle 拒绝非空但不是 sha256 的业务 checksum', (t) => {
+  const root = temporaryRoot(t);
+  const db = isolatedDatabase(root);
+  const uploads = join(root, 'storage/uploads');
+  mkdirSync(uploads, { recursive: true });
+  writeFileSync(join(uploads, 'known.bin'), 'known');
+  sq(db, 'INSERT INTO "EvidenceAttachment" VALUES(\'evidence-bad\',\'storage/uploads/known.bin\',5,\'not-sha256\');');
+  const output = join(root, 'invalid-reference-checksum.tar');
+
+  const result = createBundle(db, uploads, output);
+  assert.notEqual(result.status, 0, '非空非法 checksum 必须拒绝备份');
+  assert.match(result.stderr, /业务附件引用 checksum 非空但不是 sha256/);
+  assert.equal(existsSync(output), false);
 });
 
 test('createBundle 拒绝格式合法但非权威的 AppMigration checksum', (t) => {

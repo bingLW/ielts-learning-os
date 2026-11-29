@@ -98,7 +98,7 @@ export function planVocabularyAssignment(input: VocabularyPolicyInput): Vocabula
     ? VOCAB_SECONDS_PER_WORD.REVIEW_SPELL
     : VOCAB_SECONDS_PER_WORD.REVIEW_RECOGNIZE;
   const reviewByTime = Math.floor((budget * 60 * 0.75) / reviewSecondsPerWord);
-  let reviewTarget = Math.min(dueReviewCount, reviewCap, reviewByTime);
+  const reviewTarget = Math.min(dueReviewCount, reviewCap, reviewByTime);
 
   if (dueReviewCount > 0 && reviewTarget < dueReviewCount) {
     warnings.push(

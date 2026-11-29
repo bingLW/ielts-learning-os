@@ -17,6 +17,7 @@ import {
   RECORDING_MAX_SECONDS,
 } from '@/lib/constants';
 import { extensionFromFileName, resolveUploadPath } from '@/lib/storage';
+import { readBoundedFormData, UploadRequestError } from '@/lib/services/uploadRequest';
 
 export type AudioContainer = 'mp3' | 'm4a' | 'wav' | 'webm' | 'ogg' | 'aac';
 
@@ -46,7 +47,7 @@ const CONTAINER_BY_MIME: Record<string, AudioContainer> = {
 };
 
 function requireBytes(bytes: Buffer, length: number): void {
-  if (bytes.length < length) throw new AudioValidationError('音频容器不完整');
+  if (bytes.length < length) throw new AudioValidationError(`音频容器不完整：需要 ${length} 字节，实际 ${bytes.length} 字节`);
 }
 
 function id3Length(bytes: Buffer): number {
@@ -194,6 +195,19 @@ function parseWebm(bytes: Buffer): number {
   }
   const segment = segments[0];
   const segmentChildren = ebmlChildren(segment.data, 0, segment.data.length);
+  const trackElements = segmentChildren.filter((element) => element.id === 0x1654ae6b);
+  if (trackElements.length !== 1) throw new AudioValidationError('WebM 缺少唯一 Tracks');
+  const audioTrackNumbers = new Set<number>();
+  for (const entry of ebmlChildren(trackElements[0].data, 0, trackElements[0].data.length).filter((element) => element.id === 0xae)) {
+    const fields = ebmlChildren(entry.data, 0, entry.data.length);
+    const type = fields.find((element) => element.id === 0x83);
+    const number = fields.find((element) => element.id === 0xd7);
+    const codec = fields.find((element) => element.id === 0x86);
+    if (type?.data.length === 1 && type.data[0] === 1 && number && number.data.length > 0 && codec && codec.data.length > 0) {
+      audioTrackNumbers.add(ebmlVint(number.data, 0, false).value);
+    }
+  }
+  if (audioTrackNumbers.size === 0) throw new AudioValidationError('WebM 缺少音频轨道');
   const infos = segmentChildren.filter((element) => element.id === 0x1549a966);
   if (infos.length !== 1) throw new AudioValidationError('WebM 缺少唯一 Info');
   const info = infos[0];
@@ -211,6 +225,7 @@ function parseWebm(bytes: Buffer): number {
   const timecodeScale = scaleElement?.data.length === 4 ? scaleElement.data.readUInt32BE(0) : 1_000_000;
   if (!timecodeScale) throw new AudioValidationError('WebM 时基无效');
   let lastTimecode = -1;
+  let audioBlocks = 0;
   for (const cluster of segmentChildren.filter((element) => element.id === 0x1f43b675)) {
     const children = ebmlChildren(cluster.data, 0, cluster.data.length);
     const timecode = children.find((element) => element.id === 0xe7);
@@ -220,20 +235,22 @@ function parseWebm(bytes: Buffer): number {
     for (const block of children.filter((element) => element.id === 0xa3)) {
       const track = ebmlVint(block.data, 0, false);
       if (block.data.length < track.length + 3) continue;
-      lastTimecode = Math.max(lastTimecode, clusterTime + block.data.readInt16BE(track.length));
+      if (audioTrackNumbers.has(track.value)) {
+        lastTimecode = Math.max(lastTimecode, clusterTime + block.data.readInt16BE(track.length));
+        audioBlocks += 1;
+      }
     }
     for (const group of children.filter((element) => element.id === 0xa0)) {
       for (const block of ebmlChildren(group.data, 0, group.data.length).filter((element) => element.id === 0xa3)) {
         const track = ebmlVint(block.data, 0, false);
-        if (block.data.length < track.length + 3) continue;
+        if (block.data.length < track.length + 3 || !audioTrackNumbers.has(track.value)) continue;
         lastTimecode = Math.max(lastTimecode, clusterTime + block.data.readInt16BE(track.length));
+        audioBlocks += 1;
       }
     }
   }
-  if (lastTimecode < 0) {
-    if (metadataSeconds !== null) return metadataSeconds;
-    throw new AudioValidationError('WebM 缺少可识别时长');
-  }
+  if (audioBlocks === 0) throw new AudioValidationError('WebM 缺少音频数据块');
+  if (lastTimecode < 0) throw new AudioValidationError('WebM 缺少可识别时长');
   // SimpleBlock 只给帧起始时间；加 120ms 覆盖常见音频帧，避免在上限边缘少算一帧。
   return Math.max(metadataSeconds ?? 0, (lastTimecode + 120) * timecodeScale / 1_000_000_000);
 }
@@ -287,17 +304,59 @@ function parseMp4(bytes: Buffer): number {
   if (!Number.isFinite(duration) || duration <= 0) throw new AudioValidationError('M4A 时长无效');
 
   let hasAudioTrack = false;
+  let sampleDuration = 0;
   for (const trak of moovChildren.filter((atom) => atom.kind === 'trak')) {
-    const mdia = mp4Atoms(bytes, trak.dataStart, trak.end).find((atom) => atom.kind === 'mdia');
+    const trakChildren = mp4Atoms(bytes, trak.dataStart, trak.end);
+    const mdia = trakChildren.find((atom) => atom.kind === 'mdia');
     if (!mdia) continue;
-    const hdlr = mp4Atoms(bytes, mdia.dataStart, mdia.end).find((atom) => atom.kind === 'hdlr');
-    if (hdlr && hdlr.end - hdlr.dataStart >= 12 && bytes.toString('ascii', hdlr.dataStart + 8, hdlr.dataStart + 12) === 'soun') {
-      hasAudioTrack = true;
-      break;
+    const mdiaChildren = mp4Atoms(bytes, mdia.dataStart, mdia.end);
+    const hdlr = mdiaChildren.find((atom) => atom.kind === 'hdlr');
+    if (!(hdlr && hdlr.end - hdlr.dataStart >= 12 && bytes.toString('ascii', hdlr.dataStart + 8, hdlr.dataStart + 12) === 'soun')) continue;
+    const minf = mdiaChildren.find((atom) => atom.kind === 'minf');
+    const stbl = minf && mp4Atoms(bytes, minf.dataStart, minf.end).find((atom) => atom.kind === 'stbl');
+    if (!stbl) throw new AudioValidationError('M4A 音频轨道缺少采样表');
+    const table = mp4Atoms(bytes, stbl.dataStart, stbl.end);
+    const stsd = table.find((atom) => atom.kind === 'stsd');
+    const stts = table.find((atom) => atom.kind === 'stts');
+    const stsz = table.find((atom) => atom.kind === 'stsz');
+    if (!stsd || stsd.end - stsd.dataStart < 16 || !stts || stts.end - stts.dataStart < 16
+      || !stsz || stsz.end - stsz.dataStart < 16) throw new AudioValidationError('M4A 音频采样表不完整');
+    const sampleEntrySize = bytes.readUInt32BE(stsd.dataStart + 8);
+    if (bytes.readUInt32BE(stsd.dataStart + 4) !== 1 || sampleEntrySize < 36
+      || stsd.dataStart + 8 + sampleEntrySize > stsd.end
+      || bytes.toString('ascii', stsd.dataStart + 12, stsd.dataStart + 16) !== 'mp4a') {
+      throw new AudioValidationError('M4A 缺少有效音频采样项');
     }
+    const sampleCount = bytes.readUInt32BE(stsz.dataStart + 8);
+    const entryCount = bytes.readUInt32BE(stts.dataStart + 4);
+    let trackDuration = 0;
+    let entries = 0;
+    let offset = stts.dataStart + 8;
+    for (let index = 0; index < entryCount; index += 1) {
+      if (offset + 8 > stts.end) throw new AudioValidationError('M4A stts 采样表越界');
+      const count = bytes.readUInt32BE(offset);
+      const delta = bytes.readUInt32BE(offset + 4);
+      trackDuration += count * delta;
+      entries += count;
+      offset += 8;
+    }
+    if (offset !== stts.end || entries !== sampleCount || sampleCount === 0 || trackDuration === 0) {
+      throw new AudioValidationError('M4A 音频采样表无有效样本');
+    }
+    const mdhd = mdiaChildren.find((atom) => atom.kind === 'mdhd');
+    let mediaDurationSeconds = 0;
+    if (mdhd && mdhd.end - mdhd.dataStart >= 20) {
+      const mediaTimescale = bytes.readUInt32BE(mdhd.dataStart + 12);
+      const mediaTicks = bytes[mdhd.dataStart] === 1
+        ? (mdhd.end - mdhd.dataStart >= 32 ? Number(bytes.readBigUInt64BE(mdhd.dataStart + 20)) : 0)
+        : bytes.readUInt32BE(mdhd.dataStart + 16);
+      if (mediaTimescale > 0) mediaDurationSeconds = mediaTicks * timescale / mediaTimescale;
+    }
+    sampleDuration = Math.max(sampleDuration, trackDuration / timescale, mediaDurationSeconds);
+    hasAudioTrack = true;
   }
   if (!hasAudioTrack) throw new AudioValidationError('M4A 缺少音频轨道');
-  return duration;
+  return Math.max(duration, sampleDuration);
 }
 
 function parseAac(bytes: Buffer): number {
@@ -389,33 +448,12 @@ export const AUDIO_MULTIPART_OVERHEAD_BYTES = 64 * 1024;
 
 /** Route Handler 在解析 multipart 前限制请求体，避免超大或 chunked 上传先被完整缓冲。 */
 export async function readBoundedAudioFormData(request: Request, maxBytes: number): Promise<FormData> {
-  const declaredLength = Number(request.headers.get('content-length'));
-  if (Number.isFinite(declaredLength) && declaredLength > maxBytes) {
-    throw new AudioValidationError('上传请求超过大小上限');
-  }
-  if (!request.body) throw new AudioValidationError('上传请求为空');
-  const reader = request.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let total = 0;
   try {
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      total += value.byteLength;
-      if (total > maxBytes) {
-        await reader.cancel();
-        throw new AudioValidationError('上传请求超过大小上限');
-      }
-      chunks.push(value);
-    }
-  } finally {
-    reader.releaseLock();
+    return await readBoundedFormData(request, maxBytes);
+  } catch (error) {
+    if (error instanceof UploadRequestError) throw new AudioValidationError(error.message);
+    throw error;
   }
-  const contentType = request.headers.get('content-type');
-  if (!contentType?.toLowerCase().startsWith('multipart/form-data;')) {
-    throw new AudioValidationError('上传必须使用 multipart/form-data');
-  }
-  return new Response(Buffer.concat(chunks), { headers: { 'content-type': contentType } }).formData();
 }
 
 /** multipart/Server Action 共用的大小、声明 MIME、双扩展名、魔数和时长校验。 */

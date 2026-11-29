@@ -20,6 +20,7 @@ import { resolveBusinessDate } from '@/lib/businessTime';
 import { addDays, diffDays, weekRange } from '@/lib/date';
 import type { AdaptivePlanInput, DueRetestInput } from '@/lib/domain/adaptivePlan';
 import { checkAllocation } from '@/lib/domain/allocation';
+import { weightedAccuracy } from '@/lib/domain/accuracy';
 import { prisma } from '@/lib/prisma';
 import type { AllocationSkill, ModuleId, SkillAllocation, StageCode } from '@/lib/types';
 
@@ -41,10 +42,11 @@ export const SKILL_TO_SUBJECT: Record<string, ResourceSubject | undefined> = {
 };
 
 /** 主材料映射：`subject → resourceId`（只取 `isPrimary`）。 */
-export async function primaryResourceMap(): Promise<Record<string, string>> {
-  const resources = await prisma.resource.findMany({
+export async function primaryResourceMap(db: VersionReader = prisma): Promise<Record<string, string>> {
+  const resources = await db.resource.findMany({
     where: { archivedAt: null, isPrimary: true },
     select: { id: true, subject: true },
+    orderBy: [{ subject: 'asc' }, { id: 'asc' }],
   });
   const map: Record<string, string> = {};
   for (const resource of resources) {
@@ -59,9 +61,12 @@ export async function primaryResourceMap(): Promise<Record<string, string>> {
  * 返回 `null` 表示该档没有配置档案 —— 调用方据此**不做配平**，
  * 而不是拿一个硬编码默认值顶上（那会让「用户没配」和「用户配了 25/25/25/25」无法区分）。
  */
-export async function activeAllocationFor(profileCode: string | null): Promise<SkillAllocation | null> {
+export async function activeAllocationFor(
+  profileCode: string | null,
+  db: VersionReader = prisma,
+): Promise<SkillAllocation | null> {
   if (!profileCode) return null;
-  const row = await prisma.skillAllocationProfile.findFirst({
+  const row = await db.skillAllocationProfile.findFirst({
     where: { profileCode, isActive: true },
     orderBy: { effectiveFrom: 'desc' },
     select: { listeningPct: true, readingPct: true, speakingPct: true, writingPct: true },
@@ -95,9 +100,12 @@ export interface DueReviewLoad {
  *
  * `estMinutes` 用每条 `ReviewTask.estMinutes` 求和，不用「条数 × 固定分钟」。
  */
-export async function getDueReviewLoad(nowDateParam?: string): Promise<DueReviewLoad | null> {
+export async function getDueReviewLoad(
+  nowDateParam?: string,
+  db: VersionReader = prisma,
+): Promise<DueReviewLoad | null> {
   const nowDate = await resolveBusinessDate(nowDateParam);
-  const rows = await prisma.reviewTask.findMany({
+  const rows = await db.reviewTask.findMany({
     where: { status: 'PENDING', dueDate: { lte: nowDate } },
     select: { estMinutes: true, dueDate: true },
   });
@@ -125,8 +133,9 @@ export async function getDueReviewLoad(nowDateParam?: string): Promise<DueReview
 export async function getDueRetestLoad(
   planDate: string,
   includePlanTaskIds: string[] = [],
+  db: VersionReader = prisma,
 ): Promise<DueRetestInput | null> {
-  const rows = await prisma.retestSchedule.findMany({
+  const rows = await db.retestSchedule.findMany({
     where: {
       status: 'PENDING',
       dueDate: { lte: planDate },
@@ -164,16 +173,17 @@ export async function getDueRetestLoad(
 export async function getWeeklySkillGap(
   planDate: string,
   allocation: SkillAllocation | null,
+  db: VersionReader = prisma,
 ): Promise<Record<AllocationSkill, number> | null> {
   if (!allocation) return null;
 
   const { weekStart, weekEnd } = weekRange(planDate);
   const [splits, openTasks] = await Promise.all([
-    prisma.studySessionDaySplit.findMany({
+    db.studySessionDaySplit.findMany({
       where: { date: { gte: weekStart, lte: weekEnd } },
       select: { minutes: true, session: { select: { skill: true } } },
     }),
-    prisma.planTask.findMany({
+    db.planTask.findMany({
       where: {
         planDate: { gte: weekStart, lte: weekEnd, not: planDate },
         status: { in: ['TODO', 'IN_PROGRESS'] },
@@ -212,8 +222,11 @@ export async function getWeeklySkillGap(
  * 证据口径：近 28 天该技能做题数达到最小样本，且正确率低于四技能合并正确率。
  * 只有一项技能有数据时无从比较，返回空 —— 不凭「练得少」就判定为弱项。
  */
-export async function getWeakSkills(planDate: string): Promise<AllocationSkill[]> {
-  const records = await prisma.studyRecord.findMany({
+export async function getWeakSkills(
+  planDate: string,
+  db: VersionReader = prisma,
+): Promise<AllocationSkill[]> {
+  const records = await db.studyRecord.findMany({
     where: {
       archivedAt: null,
       recordDate: { gte: addDays(planDate, -(WEAKNESS_WINDOW_DAYS - 1)), lte: planDate },
@@ -245,8 +258,76 @@ export async function getWeakSkills(planDate: string): Promise<AllocationSkill[]
     .map(([skill]) => skill);
 }
 
+export interface SkillAccuracySignal {
+  accuracy: number | null;
+  accuracyDelta: number | null;
+}
+
+export async function getSkillAccuracyDeltas(
+  planDate: string,
+  db: VersionReader = prisma,
+): Promise<Map<AllocationSkill, SkillAccuracySignal>> {
+  const records = await db.studyRecord.findMany({
+    where: {
+      archivedAt: null,
+      recordDate: { gte: addDays(planDate, -(WEAKNESS_WINDOW_DAYS - 1)), lte: planDate },
+      skill: { in: FOUR_SKILLS },
+    },
+    select: { skill: true, totalQuestions: true, correctQuestions: true },
+  });
+
+  const grouped = new Map<AllocationSkill, { total: number; correct: number }[]>();
+  for (const record of records) {
+    if (!isFourSkill(record.skill)) continue;
+    const rows = grouped.get(record.skill) ?? [];
+    rows.push({ total: record.totalQuestions, correct: record.correctQuestions });
+    grouped.set(record.skill, rows);
+  }
+
+  const overallAccuracy = weightedAccuracy(records.map((record) => ({
+    total: record.totalQuestions,
+    correct: record.correctQuestions,
+  })));
+  return new Map([...grouped.entries()].map(([skill, rows]) => {
+    const accuracy = weightedAccuracy(rows);
+    return [skill, {
+      accuracy,
+      accuracyDelta: accuracy === null || overallAccuracy === null ? null : overallAccuracy - accuracy,
+    }];
+  }));
+}
+
 /** 引擎输入里与预算无关的部分（生成与重排共用同一份装配，避免两处口径漂移）。 */
-export type PlanEngineContext = Omit<AdaptivePlanInput, 'budgetMinutes' | 'isRestDay' | 'tierCode'>;
+export type PlanEngineContext = Omit<AdaptivePlanInput, 'budgetMinutes' | 'isRestDay' | 'tierCode'> & {
+  skillAccuracyDeltas: Map<AllocationSkill, SkillAccuracySignal>;
+};
+
+export function plannerPolicyRatios(raw: string | null | undefined): {
+  p0CapRatio: number;
+  coreMinRatio: number;
+  bufferRatio: number;
+} {
+  let p0CapRatio = P0_CAP_RATIO;
+  let coreMinRatio = CORE_MIN_RATIO;
+  let bufferRatio = 0;
+  try {
+    const policy = JSON.parse(raw ?? '{}') as Record<string, unknown>;
+    if (typeof policy.p0CapRatio === 'number' && Number.isFinite(policy.p0CapRatio)
+      && policy.p0CapRatio > 0 && policy.p0CapRatio <= 1) {
+      p0CapRatio = policy.p0CapRatio;
+    }
+    if (typeof policy.coreMinRatio === 'number' && Number.isFinite(policy.coreMinRatio)
+      && policy.coreMinRatio >= 0 && policy.coreMinRatio < 1) {
+      coreMinRatio = policy.coreMinRatio;
+    }
+    if (typeof policy.bufferRatio === 'number' && Number.isFinite(policy.bufferRatio)) {
+      bufferRatio = Math.min(0.3, Math.max(0, policy.bufferRatio));
+    }
+  } catch {
+    // 配置 JSON 损坏：回落到常量默认值。
+  }
+  return { p0CapRatio, coreMinRatio, bufferRatio };
+}
 
 /** 装配引擎输入：阶段配比、到期复习、弱项、本周偏差与规划器参数。 */
 export async function loadPlanEngineContext(
@@ -254,38 +335,28 @@ export async function loadPlanEngineContext(
   stage: { id: string; code: string; profileCode: string | null },
   /** 重排专用：这些任务即将被 DEFER，挂在其上的复测要重新计入预算。 */
   retestPlanTaskIdsToRelease: string[] = [],
+  db: VersionReader = prisma,
 ): Promise<PlanEngineContext> {
   const [allocation, dueReviews, dueRetests, weakSkills, settings, doneBaselines] =
     await Promise.all([
-      activeAllocationFor(stage.profileCode),
-      getDueReviewLoad(planDate),
-      getDueRetestLoad(planDate, retestPlanTaskIdsToRelease),
-      getWeakSkills(planDate),
-      prisma.plannerSettings.findUnique({ where: { id: 1 } }),
+      activeAllocationFor(stage.profileCode, db),
+      getDueReviewLoad(planDate, db),
+      getDueRetestLoad(planDate, retestPlanTaskIdsToRelease, db),
+      getWeakSkills(planDate, db),
+      db.plannerSettings.findUnique({ where: { id: 1 } }),
       // S0 的基线诊断每项只做一次：已完成的不再排
       stage.code === 'S0_PREP'
-        ? prisma.planTask.findMany({
+        ? db.planTask.findMany({
             where: { stageId: stage.id, module: { in: S0_MODULES }, status: 'DONE' },
             select: { module: true },
             distinct: ['module'],
           })
         : Promise.resolve([]),
     ]);
-  const weeklyGap = await getWeeklySkillGap(planDate, allocation);
+  const weeklyGap = await getWeeklySkillGap(planDate, allocation, db);
+  const skillAccuracyDeltas = await getSkillAccuracyDeltas(planDate, db);
 
-  let p0CapRatio = P0_CAP_RATIO;
-  let coreMinRatio = CORE_MIN_RATIO;
-  try {
-    const policy = JSON.parse(settings?.priorityPolicy ?? '{}') as Record<string, unknown>;
-    if (typeof policy.p0CapRatio === 'number' && policy.p0CapRatio > 0 && policy.p0CapRatio <= 1) {
-      p0CapRatio = policy.p0CapRatio;
-    }
-    if (typeof policy.coreMinRatio === 'number' && policy.coreMinRatio >= 0 && policy.coreMinRatio < 1) {
-      coreMinRatio = policy.coreMinRatio;
-    }
-  } catch {
-    // 配置 JSON 损坏：回落到常量默认值
-  }
+  const { p0CapRatio, coreMinRatio } = plannerPolicyRatios(settings?.priorityPolicy);
 
   return {
     stageCode: stage.code as StageCode,
@@ -294,6 +365,7 @@ export async function loadPlanEngineContext(
     dueRetests,
     weakSkills,
     weeklyGap,
+    skillAccuracyDeltas,
     minTaskMinutes: settings?.minTaskMinutes ?? MIN_TASK_MINUTES,
     p0CapRatio,
     coreMinRatio,

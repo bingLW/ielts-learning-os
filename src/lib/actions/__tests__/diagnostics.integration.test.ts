@@ -19,7 +19,9 @@ vi.mock('next/cache', () => ({
 
 const { prisma, cleanup } = await createTestDb();
 const actions = await import('@/lib/actions/diagnostics');
+const diagnosticAi = await import('@/lib/diagnostic/ai');
 const { getDiagnosticSessionDetail, getDiagnosticReport } = await import('@/lib/queries/diagnostics');
+const { isIndependentEvidence } = await import('@/lib/services/readiness');
 
 const ANSWERS: Record<string, string> = {
   'L-KEY-A1': 'B',
@@ -44,13 +46,29 @@ const ANSWERS: Record<string, string> = {
 const OPEN_ANSWER =
   'I usually get up at seven in the morning and have a simple breakfast with my family. In the afternoon I study English for about one hour, and in the evening I take a short walk before going to bed.';
 
+function ebmlId(id: number): Buffer {
+  const hex = id.toString(16).padStart(Math.ceil(id.toString(16).length / 2) * 2, '0');
+  return Buffer.from(hex, 'hex');
+}
+
+function ebmlElement(id: number, data: Buffer): Buffer {
+  return Buffer.concat([ebmlId(id), Buffer.from([0x80 | data.length]), data]);
+}
+
 function webm(seconds: number): Buffer {
   const duration = Buffer.alloc(8);
   duration.writeDoubleBE(seconds);
-  return Buffer.concat([
-    Buffer.from([0x1a, 0x45, 0xdf, 0xa3, 0x87, 0x42, 0x82, 0x84, ...Buffer.from('webm')]),
-    Buffer.from([0x18, 0x53, 0x80, 0x67, 0x90, 0x15, 0x49, 0xa9, 0x66, 0x8b, 0x44, 0x89, 0x88, ...duration]),
-  ]);
+  const header = ebmlElement(0x1a45dfa3, ebmlElement(0x4282, Buffer.from('webm')));
+  const info = ebmlElement(0x1549a966, ebmlElement(0x4489, duration));
+  const track = ebmlElement(0xae, Buffer.concat([
+    ebmlElement(0xd7, Buffer.from([0x81])),
+    ebmlElement(0x83, Buffer.from([1])),
+    ebmlElement(0x86, Buffer.from('A_OPUS')),
+  ]));
+  const tracks = ebmlElement(0x1654ae6b, track);
+  const block = ebmlElement(0xa3, Buffer.from([0x81, 0, 0, 0]));
+  const cluster = ebmlElement(0x1f43b675, Buffer.concat([ebmlElement(0xe7, Buffer.alloc(4)), block]));
+  return Buffer.concat([header, ebmlElement(0x18538067, Buffer.concat([info, tracks, cluster]))]);
 }
 
 function audioDataUrl(bytes: Buffer): string {
@@ -61,7 +79,7 @@ async function openAudioSession() {
   await prisma.learnerProfile.upsert({
     where: { id: 'default' },
     create: { id: 'default' },
-    update: { externalAiConsent: false },
+    update: { externalAiConsent: false, recordingConsent: true },
   });
   const blueprint = await prisma.diagnosticBlueprint.create({
     data: { code: `audio-bp-${randomUUID()}`, version: 'v1', title: 'audio test' },
@@ -91,6 +109,51 @@ async function openAudioSession() {
   return { sessionId: session.id, itemId: item.id };
 }
 
+async function queuedOpenSession() {
+  await prisma.learnerProfile.upsert({
+    where: { id: 'default' },
+    create: { id: 'default' },
+    update: { externalAiConsent: false },
+  });
+  const blueprint = await prisma.diagnosticBlueprint.create({
+    data: { code: `replay-bp-${randomUUID()}`, version: 'v1', title: 'replay test' },
+  });
+  const items = await Promise.all(['first', 'second'].map((label) => prisma.diagnosticItem.create({
+    data: {
+      blueprintId: blueprint.id,
+      itemCode: `replay-${label}-${randomUUID()}`,
+      skill: 'SPEAKING',
+      subskill: `replay_${label}`,
+      targetLevelMin: 'A1',
+      targetLevelMax: 'B1',
+      taskType: 'OPEN_TASK',
+      sourceType: 'RUBRIC',
+      prompt: `Describe your ${label} activity.`,
+      rubricJson: JSON.stringify({ dimensions: [{ labelZh: '流利度', descriptor: '连续表达' }] }),
+    },
+  })));
+  const session = await prisma.diagnosticSession.create({
+    data: {
+      blueprintId: blueprint.id,
+      status: 'IN_PROGRESS',
+      planJson: JSON.stringify({ includeEmlr: false, queue: items.map((item) => item.id), routing: [] }),
+      currentItemId: items[0].id,
+    },
+  });
+  return { sessionId: session.id, firstItemId: items[0].id, secondItemId: items[1].id };
+}
+
+async function diagnosticReplaySnapshot(sessionId: string) {
+  return {
+    session: await prisma.diagnosticSession.findUnique({ where: { id: sessionId } }),
+    attempts: await prisma.diagnosticAttempt.count({ where: { sessionId } }),
+    assets: await prisma.diagnosticAsset.count({ where: { attempt: { sessionId } } }),
+    assessments: await prisma.assessmentResult.count({ where: { attempt: { sessionId } } }),
+    evidence: await prisma.evidenceRecord.count(),
+    aiCalls: await prisma.aICallLog.count(),
+  };
+}
+
 async function diagnosticWriteCounts(sessionId: string) {
   return {
     attempts: await prisma.diagnosticAttempt.count({ where: { sessionId } }),
@@ -111,6 +174,9 @@ afterAll(async () => {
 
 describe('v2.4.1 初始诊断闭环', () => {
   it('完成多时段诊断、报告、计划确认、补测与删除', async () => {
+    await prisma.firstUseState.create({
+      data: { id: 1, status: 'COMPLETED', currentStep: 'COMPLETED', completedAt: new Date() },
+    });
     const evidenceBefore = await prisma.evidenceRecord.count();
     const taskBefore = await prisma.planTask.count();
 
@@ -217,7 +283,7 @@ describe('v2.4.1 初始诊断闭环', () => {
     expect(speakingProd.length).toBe(2);
     expect(speakingProd.some((attempt) => attempt.status === 'NEEDS_REVIEW')).toBe(true);
 
-    // 每个客观技能最多 2 题（基础题 + 自适应平行题），不会连锁加题
+    // 每个客观技能最多 3 题（基础题 + 两次难度验证），不会连锁加题
     const scoredWithSkill = await prisma.diagnosticAttempt.findMany({
       where: { sessionId, status: { not: 'INVALID' } },
       select: { item: { select: { skill: true } } },
@@ -227,13 +293,14 @@ describe('v2.4.1 初始诊断闭环', () => {
       skillCounts.set(row.item.skill, (skillCounts.get(row.item.skill) ?? 0) + 1);
     }
     for (const skill of ['LISTENING', 'READING', 'GRAMMAR', 'VOCABULARY', 'SENTENCE_STRUCTURE']) {
-      expect(skillCounts.get(skill) ?? 0).toBeLessThanOrEqual(2);
+      expect(skillCounts.get(skill) ?? 0).toBeLessThanOrEqual(3);
     }
 
     // 开放任务在未启用外部 AI 时保持待评估，不用模拟结果定级
     const pending = attempts.filter((attempt) => attempt.status === 'NEEDS_REVIEW');
     expect(pending.length).toBeGreaterThanOrEqual(2);
-    expect(await prisma.assessmentResult.count({ where: { attempt: { sessionId } } })).toBe(0);
+    expect(await prisma.assessmentResult.count({ where: { attempt: { sessionId, item: { taskType: 'OPEN_TASK' } } } })).toBe(0);
+    expect(await prisma.assessmentResult.count({ where: { attempt: { sessionId, item: { taskType: { not: 'OPEN_TASK' } } } } })).toBeGreaterThan(0);
 
     const finalize = await actions.finalizeDiagnosticAction({ sessionId });
     expect(finalize.ok).toBe(true);
@@ -280,6 +347,16 @@ describe('v2.4.1 初始诊断闭环', () => {
     expect(await prisma.placementReport.findUnique({ where: { id: reportId } })).not.toBeNull();
     if (retest.ok) {
       const retestDetail = await getDiagnosticSessionDetail(retest.data.sessionId);
+      expect(retestDetail?.sourceReportId).toBe(reportId);
+      expect(retestDetail?.targetSkills.length).toBeGreaterThan(0);
+      const retestPlan = JSON.parse(
+        (await prisma.diagnosticSession.findUniqueOrThrow({ where: { id: retest.data.sessionId } })).planJson ?? '{}',
+      ) as { queue: string[] };
+      const queuedItems = await prisma.diagnosticItem.findMany({
+        where: { id: { in: retestPlan.queue } },
+        select: { skill: true },
+      });
+      expect(queuedItems.every((entry) => retestDetail!.targetSkills.includes(entry.skill))).toBe(true);
       const item = retestDetail?.currentItem;
       expect(item).not.toBeNull();
       if (item) {
@@ -292,17 +369,26 @@ describe('v2.4.1 初始诊断闭环', () => {
           clientRequestId: 'retest-finalize',
         });
         expect(submitted.ok).toBe(true);
+        const retestQueue = JSON.parse(
+          (await prisma.diagnosticSession.findUniqueOrThrow({ where: { id: retest.data.sessionId } })).planJson ?? '{}',
+        ) as { queue: string[] };
+        expect(new Set(retestQueue.queue).size).toBe(retestQueue.queue.length);
+        expect(retestQueue.queue).not.toContain(item.id);
         const finalized = await actions.finalizeDiagnosticAction({ sessionId: retest.data.sessionId });
         expect(finalized.ok).toBe(true);
         if (finalized.ok) {
           expect(finalized.data.reportId).not.toBe(reportId);
           expect(await prisma.placementReport.findUniqueOrThrow({ where: { id: reportId } })).toMatchObject({
-            status: 'SUPERSEDED',
-            supersededById: finalized.data.reportId,
+            status: 'PROVISIONAL',
+            supersededById: null,
           });
           expect(await prisma.placementReport.findUniqueOrThrow({ where: { id: finalized.data.reportId } })).toMatchObject({
             status: 'PROVISIONAL',
           });
+          const mergedReport = await getDiagnosticReport(finalized.data.reportId);
+          expect(mergedReport?.sourceReportId).toBe(reportId);
+          expect(mergedReport?.attempts.length).toBeGreaterThanOrEqual(attempts.length + 1);
+          expect(mergedReport?.attempts.some((entry) => entry.id === attempts[0].id)).toBe(true);
         }
       }
     }
@@ -328,7 +414,113 @@ describe('v2.4.1 初始诊断闭环', () => {
   });
 });
 
+describe('v2.7.2 诊断蓝图与证据范围', () => {
+  it('拒绝跨蓝图提交，覆盖率只统计当前蓝图，并保存完整证据引用元数据', async () => {
+    await prisma.firstUseState.upsert({
+      where: { id: 1 },
+      create: { id: 1, status: 'COMPLETED', currentStep: 'COMPLETED', completedAt: new Date() },
+      update: { status: 'COMPLETED', currentStep: 'COMPLETED', completedAt: new Date() },
+    });
+    const start = await actions.startDiagnosticAction({
+      includeEmlr: false,
+      goals: ['GENERAL'],
+      background: { weeklyMinutes: 180 },
+    });
+    expect(start.ok).toBe(true);
+    if (!start.ok) return;
+    const sessionId = start.data.sessionId;
+    try {
+      const foreignBlueprint = await prisma.diagnosticBlueprint.create({
+        data: { code: `foreign-bp-${randomUUID()}`, version: 'v9', title: 'foreign test' },
+      });
+      const foreignItem = await prisma.diagnosticItem.create({
+        data: {
+          blueprintId: foreignBlueprint.id,
+          itemCode: `foreign-item-${randomUUID()}`,
+          skill: 'READING',
+          subskill: 'foreign_only_subskill',
+          targetLevelMin: 'A1',
+          targetLevelMax: 'A2',
+          difficulty: 1,
+          taskType: 'MCQ',
+          sourceType: 'VERIFIED',
+          prompt: 'Foreign item',
+          correctAnswer: 'A',
+        },
+      });
+      const rejected = await actions.submitAttemptAction({
+        sessionId, itemId: foreignItem.id, responseText: 'A',
+      });
+      expect(rejected).toMatchObject({ ok: false, code: 'PRECONDITION' });
+      expect(await prisma.diagnosticAttempt.count({ where: { sessionId } })).toBe(0);
+
+      const current = await getDiagnosticSessionDetail(sessionId);
+      const submitted = await actions.submitAttemptAction({
+        sessionId, itemId: current!.currentItem!.id, responseText: 'B', clientRequestId: 'blueprint-valid',
+      });
+      expect(submitted.ok).toBe(true);
+      const attempt = await prisma.diagnosticAttempt.findFirstOrThrow({
+        where: { sessionId, status: 'SCORED' },
+        include: { assessment: true, evidence: true, item: true },
+      });
+      const condition = JSON.parse(attempt.evidence!.conditionJson!) as Record<string, unknown>;
+      expect(condition).toMatchObject({
+        sessionId,
+        itemId: attempt.itemId,
+        attemptId: attempt.id,
+        assessmentId: attempt.assessment!.id,
+        blueprintId: attempt.item.blueprintId,
+        scoringVersion: 'objective.v1',
+        toolsAllowed: [],
+      });
+      expect(isIndependentEvidence(attempt.evidence!)).toBe(true);
+      const blueprint = await prisma.diagnosticBlueprint.findUniqueOrThrow({ where: { id: attempt.item.blueprintId! } });
+      expect(condition.blueprintVersion).toBe(blueprint.version);
+      expect(JSON.parse(attempt.assessment!.evidenceRefsJson!)).toEqual(
+        expect.arrayContaining([
+          `item:${attempt.itemId}`,
+          `attempt:${attempt.id}`,
+          `evidence:${attempt.evidenceId}`,
+        ]),
+      );
+
+      const finalized = await actions.finalizeDiagnosticAction({ sessionId });
+      expect(finalized.ok).toBe(true);
+      if (!finalized.ok) return;
+      const report = await getDiagnosticReport(finalized.data.reportId);
+      const reading = report?.snapshots.find((snapshot) => snapshot.skill === 'READING');
+      const coverage = JSON.parse(reading ? (
+        await prisma.skillProfileSnapshot.findUniqueOrThrow({
+          where: { sessionId_skill: { sessionId, skill: 'READING' } },
+        })
+      ).coverageJson! : '{}') as { expectedSubskills: string[] };
+      expect(coverage.expectedSubskills).not.toContain('foreign_only_subskill');
+    } finally {
+      await removeAudioSession(sessionId);
+    }
+  });
+});
+
 describe('P0-6 诊断录音统一音频安全入口', () => {
+  it('未取得录音同意时返回 PRECONDITION，不写入 attempt/asset/evidence', async () => {
+    const { sessionId, itemId } = await openAudioSession();
+    await prisma.learnerProfile.update({ where: { id: 'default' }, data: { recordingConsent: false } });
+    const evidenceBefore = await prisma.evidenceRecord.count();
+    const write = vi.spyOn(storage, 'writeUploadedFile');
+    try {
+      const result = await actions.submitAttemptAction({
+        sessionId, itemId, responseText: '', audioDataUrl: audioDataUrl(webm(1)), audioDurationSec: 1,
+      });
+      expect(result).toMatchObject({ ok: false, code: 'PRECONDITION', error: expect.stringContaining('录音同意') });
+      expect(write).not.toHaveBeenCalled();
+      expect(await diagnosticWriteCounts(sessionId)).toEqual({ attempts: 0, assets: 0 });
+      expect(await prisma.evidenceRecord.count()).toBe(evidenceBefore);
+    } finally {
+      write.mockRestore();
+      await removeAudioSession(sessionId);
+    }
+  });
+
   it('伪造容器、非 WebM 前缀和非法 base64 均返回 VALIDATION，且不留下 attempt/asset/evidence', async () => {
     const { sessionId, itemId } = await openAudioSession();
     const evidenceBefore = await prisma.evidenceRecord.count();
@@ -484,6 +676,120 @@ describe('P0-6 诊断录音统一音频安全入口', () => {
       await prisma.$executeRawUnsafe('DROP TRIGGER IF EXISTS diagnostic_audio_insert_failure');
       await removeAudioSession(sessionId);
       if (writtenPath) rmSync(writtenPath, { force: true });
+    }
+  });
+});
+
+describe('诊断幂等重放', () => {
+  it('INVALID 重放返回真实状态和紧随其后的下一题，不新增写入或 AI 调用', async () => {
+    const { sessionId, firstItemId, secondItemId } = await queuedOpenSession();
+    const evaluate = vi.spyOn(diagnosticAi, 'evaluateOpenResponse');
+    try {
+      const invalid = await actions.submitAttemptAction({
+        sessionId,
+        itemId: firstItemId,
+        responseText: '',
+        technicalFailed: true,
+        clientRequestId: 'replay-invalid',
+      });
+      expect(invalid).toMatchObject({
+        ok: true,
+        data: { status: 'INVALID', nextItemId: secondItemId, pendingEvaluation: false },
+      });
+      const beforeImmediateReplay = await diagnosticReplaySnapshot(sessionId);
+      expect(await actions.submitAttemptAction({
+        sessionId,
+        itemId: firstItemId,
+        responseText: '',
+        technicalFailed: true,
+        clientRequestId: 'replay-invalid',
+      })).toMatchObject({
+        ok: true,
+        data: { status: 'INVALID', nextItemId: secondItemId, pendingEvaluation: false },
+      });
+      expect(await diagnosticReplaySnapshot(sessionId)).toEqual(beforeImmediateReplay);
+      expect(evaluate).not.toHaveBeenCalled();
+
+      expect((await actions.submitAttemptAction({
+        sessionId,
+        itemId: secondItemId,
+        responseText: OPEN_ANSWER,
+        clientRequestId: 'after-invalid',
+      })).ok).toBe(true);
+      expect((await prisma.diagnosticSession.findUniqueOrThrow({ where: { id: sessionId } })).currentItemId)
+        .toBe(firstItemId);
+      const beforeReplay = await diagnosticReplaySnapshot(sessionId);
+
+      const replay = await actions.submitAttemptAction({
+        sessionId,
+        itemId: firstItemId,
+        responseText: '',
+        technicalFailed: true,
+        clientRequestId: 'replay-invalid',
+      });
+      expect(replay).toMatchObject({
+        ok: true,
+        data: { status: 'INVALID', nextItemId: secondItemId, pendingEvaluation: false },
+      });
+      expect(await diagnosticReplaySnapshot(sessionId)).toEqual(beforeReplay);
+      expect(evaluate).toHaveBeenCalledTimes(1);
+    } finally {
+      evaluate.mockRestore();
+      await removeAudioSession(sessionId);
+    }
+  });
+
+  it('NEEDS_REVIEW 重放返回真实待评估状态和紧随其后的下一题，不新增写入或 AI 调用', async () => {
+    const { sessionId, firstItemId, secondItemId } = await queuedOpenSession();
+    const evaluate = vi.spyOn(diagnosticAi, 'evaluateOpenResponse');
+    try {
+      const pending = await actions.submitAttemptAction({
+        sessionId,
+        itemId: firstItemId,
+        responseText: OPEN_ANSWER,
+        clientRequestId: 'replay-needs-review',
+      });
+      expect(pending).toMatchObject({
+        ok: true,
+        data: { status: 'NEEDS_REVIEW', nextItemId: secondItemId, pendingEvaluation: true },
+      });
+      const beforeImmediateReplay = await diagnosticReplaySnapshot(sessionId);
+      expect(await actions.submitAttemptAction({
+        sessionId,
+        itemId: firstItemId,
+        responseText: OPEN_ANSWER,
+        clientRequestId: 'replay-needs-review',
+      })).toMatchObject({
+        ok: true,
+        data: { status: 'NEEDS_REVIEW', nextItemId: secondItemId, pendingEvaluation: true },
+      });
+      expect(await diagnosticReplaySnapshot(sessionId)).toEqual(beforeImmediateReplay);
+      expect(evaluate).toHaveBeenCalledTimes(1);
+
+      expect((await actions.submitAttemptAction({
+        sessionId,
+        itemId: secondItemId,
+        responseText: OPEN_ANSWER,
+        clientRequestId: 'after-needs-review',
+      })).ok).toBe(true);
+      expect((await prisma.diagnosticSession.findUniqueOrThrow({ where: { id: sessionId } })).currentItemId).toBeNull();
+      const beforeReplay = await diagnosticReplaySnapshot(sessionId);
+
+      const replay = await actions.submitAttemptAction({
+        sessionId,
+        itemId: firstItemId,
+        responseText: OPEN_ANSWER,
+        clientRequestId: 'replay-needs-review',
+      });
+      expect(replay).toMatchObject({
+        ok: true,
+        data: { status: 'NEEDS_REVIEW', nextItemId: secondItemId, pendingEvaluation: true },
+      });
+      expect(await diagnosticReplaySnapshot(sessionId)).toEqual(beforeReplay);
+      expect(evaluate).toHaveBeenCalledTimes(2);
+    } finally {
+      evaluate.mockRestore();
+      await removeAudioSession(sessionId);
     }
   });
 });

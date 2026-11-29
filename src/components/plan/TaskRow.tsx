@@ -98,6 +98,7 @@ export function TaskRow({
 
   return (
     <li
+      data-testid={`plan-task-${task.id}`}
       draggable
       onDragStart={drag.onDragStart}
       onDragOver={drag.onDragOver}

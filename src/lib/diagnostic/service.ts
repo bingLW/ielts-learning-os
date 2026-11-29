@@ -9,17 +9,20 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import type { PrismaClient } from '@prisma/client';
+import type { Prisma, PrismaClient } from '@prisma/client';
 import type { EvidenceSkill } from '@/lib/types';
 import { addDays, listDateRange } from '@/lib/date';
 import { businessToday } from '@/lib/businessTime';
+import { READINESS_COVERAGE_MIN } from '@/lib/constants';
 import { getBudgetRange } from '@/lib/queries/budget';
 import {
   DIAGNOSTIC_AUX_SKILLS,
+  DIAGNOSTIC_BLUEPRINT_VERSION,
   DIAGNOSTIC_CORE_SKILLS,
   DIAGNOSTIC_SKILLS,
   DIAG_DISCLAIMER_ZH,
   DIAG_MIN_WORDS_OPEN,
+  DIAG_SAMPLES_MEDIUM,
   type DiagnosticSkill,
 } from './constants';
 import { ensureDiagnosticBank, pickInitialItemCodes } from './bank';
@@ -35,7 +38,13 @@ import { buildPlanDraft, type PlanProfileInput } from './plan';
 import { evaluateOpenResponse } from './ai';
 import { decodeDiagnosticAudioDataUrl } from '@/lib/schema/diagnostics';
 import { AudioValidationError, validateAudioUpload, type ValidatedAudio } from '@/lib/services/audioStorage';
-import { deleteUploadedFile, writeUploadedFile, type StoredFile } from '@/lib/storage';
+import { deleteUploadedFile, normalizeUploadReference, storageErrorCode, writeUploadedFile, type StoredFile } from '@/lib/storage';
+import {
+  deleteDiagnosticAudioWithoutReferences,
+  hasDiagnosticAudioReference,
+  queueDiagnosticAudioDeletion,
+  recordDiagnosticAudioDeletionFailure,
+} from '@/lib/services/fileDeletionRetry';
 
 export interface DiagnosticDb {
   prisma: PrismaClient;
@@ -45,6 +54,56 @@ export interface CreateSessionInput {
   includeEmlr: boolean;
   goals: string[];
   background: Record<string, unknown>;
+  retest?: {
+    sourceReportId: string;
+    sourceEvidenceIds: string[];
+    targetSkills: string[];
+    targetSubskills: string[];
+    priorityItemIds: string[];
+    attemptedItemIds: string[];
+  };
+}
+
+const diagnosticSessionInclude = {
+  attempts: { include: { item: true, assessment: true } },
+  snapshots: true,
+} satisfies Prisma.DiagnosticSessionInclude;
+
+const diagnosticReportInclude = {
+  session: { include: diagnosticSessionInclude },
+} satisfies Prisma.PlacementReportInclude;
+
+type DiagnosticReportWithEvidence = Prisma.PlacementReportGetPayload<{ include: typeof diagnosticReportInclude }>;
+type DiagnosticAttemptWithItem = DiagnosticReportWithEvidence['session']['attempts'][number];
+type DiagnosticSnapshot = DiagnosticReportWithEvidence['session']['snapshots'][number];
+
+async function loadDiagnosticEvidenceChain(
+  prisma: PrismaClient,
+  report: DiagnosticReportWithEvidence,
+  visited = new Set<string>(),
+): Promise<{ attempts: DiagnosticAttemptWithItem[]; snapshots: DiagnosticSnapshot[] }> {
+  if (visited.has(report.id)) return { attempts: [], snapshots: [] };
+  visited.add(report.id);
+  const sourceReportId = parsePlan(report.session.planJson).sourceReportId;
+  if (!sourceReportId) return { attempts: report.session.attempts, snapshots: report.session.snapshots };
+  const source = await prisma.placementReport.findUnique({
+    where: { id: sourceReportId },
+    include: diagnosticReportInclude,
+  });
+  if (!source || source.session.blueprintId !== report.session.blueprintId) {
+    return { attempts: report.session.attempts, snapshots: report.session.snapshots };
+  }
+  const inherited = await loadDiagnosticEvidenceChain(prisma, source, visited);
+  return {
+    attempts: [...inherited.attempts, ...report.session.attempts],
+    snapshots: [...report.session.snapshots, ...inherited.snapshots],
+  };
+}
+
+function isLaterScored(attempt: DiagnosticAttemptWithItem, later: DiagnosticAttemptWithItem): boolean {
+  return later.status === 'SCORED' && later.itemId === attempt.itemId
+    && (later.submittedAt > attempt.submittedAt
+      || (later.submittedAt.getTime() === attempt.submittedAt.getTime() && later.id > attempt.id));
 }
 
 const EVIDENCE_SKILL_MAP: Record<DiagnosticSkill, EvidenceSkill | null> = {
@@ -62,6 +121,10 @@ interface PlanState {
   includeEmlr: boolean;
   queue: string[];
   routing: Array<{ itemId: string; rationale: string }>;
+  sourceReportId?: string | null;
+  sourceEvidenceIds?: string[];
+  targetSkills?: string[];
+  targetSubskills?: string[];
 }
 
 function removeFirst(queue: string[], itemId: string): string[] {
@@ -78,6 +141,16 @@ function parsePlan(raw: string | null): PlanState {
       includeEmlr: Boolean(parsed.includeEmlr),
       queue: Array.isArray(parsed.queue) ? parsed.queue.filter((id) => typeof id === 'string') : [],
       routing: Array.isArray(parsed.routing) ? parsed.routing : [],
+      sourceReportId: typeof parsed.sourceReportId === 'string' ? parsed.sourceReportId : null,
+      sourceEvidenceIds: Array.isArray(parsed.sourceEvidenceIds)
+        ? parsed.sourceEvidenceIds.filter((id): id is string => typeof id === 'string')
+        : [],
+      targetSkills: Array.isArray(parsed.targetSkills)
+        ? parsed.targetSkills.filter((skill): skill is string => typeof skill === 'string')
+        : [],
+      targetSubskills: Array.isArray(parsed.targetSubskills)
+        ? parsed.targetSubskills.filter((subskill): subskill is string => typeof subskill === 'string')
+        : [],
     };
   } catch {
     return { includeEmlr: false, queue: [], routing: [] };
@@ -88,22 +161,86 @@ function skillLabel(skill: DiagnosticSkill): string {
   return skill;
 }
 
+function selectRetestQueue(
+  items: Array<{ id: string; skill: string; subskill: string }>,
+  targetSkills: string[],
+  targetSubskills: string[],
+  priorityItemIds: string[],
+  attemptedItemIds: string[],
+): string[] {
+  const priority = new Set(priorityItemIds);
+  const attempted = new Set(attemptedItemIds);
+  const targetedSubskills = new Set(targetSubskills);
+  const ordered = [...items].sort((a, b) => {
+    const rank = (item: typeof a) => priority.has(item.id) ? 0
+      : targetedSubskills.has(item.subskill) && !attempted.has(item.id) ? 1
+        : attempted.has(item.id) ? 3 : 2;
+    return rank(a) - rank(b);
+  });
+  const queue: string[] = [];
+  const counts = new Map<string, number>();
+  for (const item of ordered) {
+    if (!targetSkills.includes(item.skill)) continue;
+    const count = counts.get(item.skill) ?? 0;
+    if (count >= (priority.has(item.id) ? 3 : 2)) continue;
+    queue.push(item.id);
+    counts.set(item.skill, count + 1);
+  }
+  return queue;
+}
+
 /** 创建会话：写入学习者背景快照，只选取题库中的基础题。 */
 export async function createDiagnosticSession(
   prisma: PrismaClient,
   input: CreateSessionInput,
 ): Promise<{ sessionId: string }> {
   const { blueprintId } = await ensureDiagnosticBank(prisma);
-  const codes = pickInitialItemCodes(input.includeEmlr);
+  const retest = input.retest;
+  if (retest) {
+    const source = await prisma.placementReport.findUnique({
+      where: { id: retest.sourceReportId },
+      select: { session: { select: { blueprintId: true } } },
+    });
+    if (!source || source.session.blueprintId !== blueprintId) {
+      throw new Error('补测源报告不存在或与当前诊断蓝图不一致');
+    }
+  }
   const items = await prisma.diagnosticItem.findMany({
-    where: { itemCode: { in: codes }, active: true },
-    select: { id: true, itemCode: true },
+    where: {
+      blueprintId,
+      active: true,
+      sourceType: { not: 'AI_PRACTICE' },
+      ...(retest
+        ? {
+            OR: [
+              { skill: { in: retest.targetSkills }, subskill: { in: retest.targetSubskills } },
+              { skill: { in: retest.targetSkills } },
+            ],
+          }
+        : { itemCode: { in: pickInitialItemCodes(input.includeEmlr) } }),
+    },
+    select: { id: true, itemCode: true, skill: true, subskill: true, sortOrder: true },
+    orderBy: { sortOrder: 'asc' },
   });
-  const byCode = new Map(items.map((item) => [item.itemCode, item.id]));
-  const queue = codes.map((code) => byCode.get(code)).filter((id): id is string => Boolean(id));
+  const queue = retest
+    ? selectRetestQueue(
+        items,
+        retest.targetSkills,
+        retest.targetSubskills,
+        retest.priorityItemIds,
+        retest.attemptedItemIds,
+      )
+    : pickInitialItemCodes(input.includeEmlr)
+      .map((code) => items.find((item) => item.itemCode === code)?.id)
+      .filter((id): id is string => Boolean(id));
   if (queue.length === 0) throw new Error('诊断题库为空，请先初始化题库');
 
-  const plan: PlanState = { includeEmlr: input.includeEmlr, queue, routing: [] };
+  const plan: PlanState = {
+    includeEmlr: input.includeEmlr,
+    queue,
+    routing: [],
+    ...(retest ?? {}),
+  };
 
   const profile = await prisma.learnerProfile.upsert({
     where: { id: 'default' },
@@ -126,6 +263,7 @@ export async function createDiagnosticSession(
         goals: input.goals,
         background: input.background,
         profileId: profile.id,
+        ...(retest ?? {}),
       }),
       planJson: JSON.stringify(plan),
       currentItemId: queue[0],
@@ -184,22 +322,39 @@ export async function submitDiagnosticAttempt(
 
   const item = await prisma.diagnosticItem.findUnique({ where: { id: input.itemId } });
   if (!item || !item.active) return { ok: false, code: 'NOT_FOUND', message: '诊断题目不存在或已停用' };
-
-  const existingAttempts = await prisma.diagnosticAttempt.findMany({
-    where: { sessionId: session.id, itemId: item.id },
-    orderBy: { sequence: 'asc' },
+  if (!session.blueprintId || item.blueprintId !== session.blueprintId) {
+    return { ok: false, code: 'PRECONDITION', message: '该题不属于本轮诊断蓝图' };
+  }
+  const blueprint = await prisma.diagnosticBlueprint.findUnique({
+    where: { id: session.blueprintId },
+    select: { version: true },
   });
+  const blueprintVersion = blueprint?.version ?? DIAGNOSTIC_BLUEPRINT_VERSION;
+
+  const attempts = await prisma.diagnosticAttempt.findMany({
+    where: { sessionId: session.id },
+    orderBy: [{ submittedAt: 'asc' }, { createdAt: 'asc' }],
+  });
+  const existingAttempts = attempts.filter((attempt) => attempt.itemId === item.id);
   // 幂等优先于队列/顺序校验：重放已成功提交的请求必须返回成功，而不是被当前题目拦住。
   if (input.clientRequestId) {
-    const duplicated = existingAttempts.some(
-      (attempt) => requestKeyOf(attempt.technicalStatusJson) === input.clientRequestId,
+    const duplicated = attempts.find(
+      (attempt) => attempt.itemId === item.id
+        && requestKeyOf(attempt.technicalStatusJson) === input.clientRequestId,
     );
     if (duplicated) {
+      const duplicatedIndex = attempts.findIndex((attempt) => attempt.id === duplicated.id);
+      const followingAttempt = attempts[duplicatedIndex + 1];
+      const plan = parsePlan(session.planJson);
+      // PENDING_EVAL 尚未提交会话队列；其余已落库状态使用提交后的持久化队列。
+      const replayQueue = duplicated.status === 'PENDING_EVAL'
+        ? removeFirst(plan.queue, item.id)
+        : plan.queue;
       return {
         ok: true,
-        status: 'SCORED',
-        nextItemId: session.currentItemId,
-        pendingEvaluation: false,
+        status: duplicated.status,
+        nextItemId: followingAttempt?.itemId ?? replayQueue[0] ?? null,
+        pendingEvaluation: duplicated.status === 'PENDING_EVAL' || duplicated.status === 'NEEDS_REVIEW',
       };
     }
   }
@@ -269,6 +424,13 @@ export async function submitDiagnosticAttempt(
 
   let validatedAudio: { bytes: Buffer; validated: ValidatedAudio } | undefined;
   if (input.audioDataUrl !== undefined) {
+    const profile = await prisma.learnerProfile.findUnique({
+      where: { id: 'default' },
+      select: { recordingConsent: true },
+    });
+    if (!profile?.recordingConsent) {
+      return { ok: false, code: 'PRECONDITION', message: '尚未获得录音同意，不能保存诊断录音；可改用文字作答' };
+    }
     let bytes: Buffer;
     try {
       bytes = decodeDiagnosticAudioDataUrl(input.audioDataUrl);
@@ -319,6 +481,26 @@ export async function submitDiagnosticAttempt(
         },
       });
 
+      const assessment = await tx.assessmentResult.create({
+        data: {
+          attemptId: attempt.id,
+          skill: item.skill,
+          subskill: item.subskill,
+          dimensionJson: JSON.stringify([{
+            criterion: item.subskill,
+            score: scored.score,
+            evidence: responseText,
+            comment: scored.correct ? '回答与标准答案一致' : '回答与标准答案不一致',
+          }]),
+          estimatedLevel: level,
+          confidence: 'MEDIUM',
+          rubricVersion: 'objective.v1',
+          evidenceRefsJson: JSON.stringify([item.itemCode]),
+          limitationsJson: JSON.stringify([item.answerExplanation ?? '本题为单题抽样，不外推为整体等级。']),
+          assessorType: 'DETERMINISTIC',
+        },
+      });
+
       const evidenceSkill = EVIDENCE_SKILL_MAP[item.skill as DiagnosticSkill];
       if (evidenceSkill) {
         const evidence = await tx.evidenceRecord.create({
@@ -327,13 +509,25 @@ export async function submitDiagnosticAttempt(
             evidenceType: 'BASELINE',
             level: 'QUICK',
             conditionJson: JSON.stringify({
-              source: 'v2.4.1-diagnostic',
+              source: 'v2.7.2-diagnostic',
+              toolsAllowed: [],
               sessionId: session.id,
+              sourceReportId: plan.sourceReportId ?? null,
+              itemId: item.id,
+              attemptId: attempt.id,
+              assessmentId: assessment.id,
+              blueprintId: item.blueprintId,
               itemCode: item.itemCode,
+              sourceType: item.sourceType,
               subskill: item.subskill,
               taskType: item.taskType,
               timeSpentSec: input.timeSpentSec ?? null,
-              blueprintVersion: '1.0',
+              blueprintVersion,
+              rubricVersion: item.rubricVersion,
+              scoringVersion: 'objective.v1',
+              aiCallLogId: null,
+              aiModelId: null,
+              aiPromptVersionId: null,
             }),
             outputText: responseText.slice(0, 4000),
             score: scored.score,
@@ -349,6 +543,16 @@ export async function submitDiagnosticAttempt(
         await tx.diagnosticAttempt.update({
           where: { id: attempt.id },
           data: { evidenceId: evidence.id },
+        });
+        await tx.assessmentResult.update({
+          where: { id: assessment.id },
+          data: {
+            evidenceRefsJson: JSON.stringify([
+              `item:${item.id}`,
+              `attempt:${attempt.id}`,
+              `evidence:${evidence.id}`,
+            ]),
+          },
         });
       }
 
@@ -386,8 +590,8 @@ export async function submitDiagnosticAttempt(
       });
 
       if (decision.itemId) {
-        // 自适应平行题紧跟当前题之后（队首），保证下一题就验证难度判断。
-        updatedQueue = [decision.itemId, ...updatedQueue];
+        // 自适应平行题可能已经在初始队列中；插到队首时必须先去重。
+        updatedQueue = [decision.itemId, ...updatedQueue.filter((id) => id !== decision.itemId)];
         await tx.diagnosticItem.update({
           where: { id: decision.itemId },
           data: { exposureCount: { increment: 1 } },
@@ -463,7 +667,20 @@ export async function submitDiagnosticAttempt(
     });
   } catch {
     // Attempt 与 Asset 必须同事务；DB 任一步失败都清理本次刚写入的文件。
-    if (storedAudio) deleteUploadedFile(storedAudio.relativePath);
+    if (storedAudio) {
+      try {
+        deleteUploadedFile(storedAudio.relativePath);
+      } catch (cleanupError) {
+        console.error('diagnostic_audio_compensation_failed', { code: storageErrorCode(cleanupError) });
+        try {
+          await recordDiagnosticAudioDeletionFailure(`upload:${storedAudio.relativePath}`, storedAudio.relativePath, cleanupError);
+          return { ok: false, code: 'INTERNAL', message: '原始作答保存失败；音频清理失败，已加入重试队列' };
+        } catch (queueError) {
+          console.error('diagnostic_audio_compensation_queue_failed', { code: storageErrorCode(queueError) });
+          return { ok: false, code: 'INTERNAL', message: '原始作答保存失败；音频清理与重试记录写入均失败，请检查存储与数据库状态' };
+        }
+      }
+    }
     return { ok: false, code: 'INTERNAL', message: '原始作答保存失败' };
   }
 
@@ -510,7 +727,7 @@ export async function submitDiagnosticAttempt(
   const score = Math.max(0, Math.min(2, Math.round(avg)));
 
   await prisma.$transaction(async (tx) => {
-    await tx.assessmentResult.create({
+    const assessment = await tx.assessmentResult.create({
       data: {
         attemptId: attempt.id,
         skill: item.skill,
@@ -548,12 +765,23 @@ export async function submitDiagnosticAttempt(
           evidenceType: 'BASELINE',
           level: 'QUICK',
           conditionJson: JSON.stringify({
-            source: 'v2.4.1-diagnostic',
+            source: 'v2.7.2-diagnostic',
+            toolsAllowed: [],
             sessionId: session.id,
+            itemId: item.id,
+            attemptId: attempt.id,
+            assessmentId: assessment.id,
+            blueprintId: item.blueprintId,
             itemCode: item.itemCode,
+            sourceType: item.sourceType,
+            blueprintVersion,
             subskill: item.subskill,
             taskType: item.taskType,
             rubricVersion: item.rubricVersion,
+            scoringVersion: 'ai-rubric-v1',
+            aiCallLogId: evaluation.callLogId,
+            aiModelId: evaluation.modelId,
+            aiPromptVersionId: evaluation.promptVersionId,
             hasAudio: Boolean(input.audioDataUrl),
           }),
           outputText: responseText.slice(0, 4000),
@@ -570,6 +798,17 @@ export async function submitDiagnosticAttempt(
       await tx.diagnosticAttempt.update({
         where: { id: attempt.id },
         data: { evidenceId: evidence.id },
+      });
+      await tx.assessmentResult.update({
+        where: { id: assessment.id },
+        data: {
+          evidenceRefsJson: JSON.stringify([
+            ...data.dimensions.map((dimension) => dimension.evidence).filter(Boolean),
+            `item:${item.id}`,
+            `attempt:${attempt.id}`,
+            `evidence:${evidence.id}`,
+          ]),
+        },
       });
     }
 
@@ -611,21 +850,36 @@ export async function finalizeDiagnosticSession(
   const session = await prisma.diagnosticSession.findUnique({
     where: { id: sessionId },
     include: {
-      report: true,
-      attempts: { include: { item: true, assessment: true } },
+      ...diagnosticSessionInclude,
+      report: { select: { id: true, status: true } },
     },
   });
   if (!session) return { ok: false, code: 'NOT_FOUND', message: '诊断会话不存在' };
   if (session.report) {
     return { ok: true, reportId: session.report.id, provisional: session.report.status === 'PROVISIONAL' };
   }
-  if (session.attempts.length === 0) {
+  const plan = parsePlan(session.planJson);
+  const sourceReport = plan.sourceReportId
+    ? await prisma.placementReport.findUnique({ where: { id: plan.sourceReportId }, include: diagnosticReportInclude })
+    : null;
+  if (plan.sourceReportId && !sourceReport) {
+    return { ok: false, code: 'PRECONDITION', message: '补测源报告已不存在，不能生成断层报告' };
+  }
+  if (sourceReport && sourceReport.session.blueprintId !== session.blueprintId) {
+    return { ok: false, code: 'PRECONDITION', message: '补测源报告与当前蓝图不一致' };
+  }
+  const inherited = sourceReport
+    ? await loadDiagnosticEvidenceChain(prisma, sourceReport)
+    : { attempts: [], snapshots: [] };
+  const attempts = [...inherited.attempts, ...session.attempts];
+  if (attempts.length === 0) {
     return { ok: false, code: 'PRECONDITION', message: '还没有任何作答，无法生成报告' };
   }
 
-  const scored = session.attempts.filter((attempt) => attempt.status === 'SCORED');
-  const pending = session.attempts.filter(
-    (attempt) => attempt.status === 'NEEDS_REVIEW' || attempt.status === 'PENDING_EVAL',
+  const scored = attempts.filter((attempt) => attempt.status === 'SCORED');
+  const pending = attempts.filter((attempt) =>
+    (attempt.status === 'NEEDS_REVIEW' || attempt.status === 'PENDING_EVAL')
+    && !attempts.some((later) => isLaterScored(attempt, later)),
   );
 
   const samplesBySkill = new Map<DiagnosticSkill, SkillSample[]>();
@@ -667,7 +921,7 @@ export async function finalizeDiagnosticSession(
   }
 
   const allItems = await prisma.diagnosticItem.findMany({
-    where: { active: true },
+    where: { active: true, blueprintId: session.blueprintId ?? undefined },
     select: { skill: true, subskill: true },
   });
   const expectedBySkill = new Map<string, string[]>();
@@ -701,7 +955,7 @@ export async function finalizeDiagnosticSession(
     needsFollowUp: profile.needsFollowUp,
     evidenceCount: profile.evidenceCount,
   }));
-  const plan = buildPlanDraft(
+  const draftPlan = buildPlanDraft(
     planProfiles,
     [...budgetDays.values()].sort((a, b) => a.date.localeCompare(b.date)),
     asOfDate,
@@ -774,33 +1028,14 @@ export async function finalizeDiagnosticSession(
       },
     });
 
-    const sameBaselineSessions = await tx.diagnosticSession.findMany({
-      where: {
-        id: { not: session.id },
-        blueprintId: session.blueprintId,
-        goalSnapshotJson: session.goalSnapshotJson,
-        report: { status: { in: ['FINAL', 'PROVISIONAL'] } },
-      },
-      select: { report: { select: { id: true } } },
-    });
-    const supersededIds = sameBaselineSessions
-      .map((row) => row.report?.id)
-      .filter((id): id is string => Boolean(id));
-    if (supersededIds.length > 0) {
-      await tx.placementReport.updateMany({
-        where: { id: { in: supersededIds } },
-        data: { status: 'SUPERSEDED', supersededById: report.id },
-      });
-    }
-
     await tx.planProposal.create({
       data: {
         reportId: report.id,
         status: 'DRAFT',
         horizonDays: 90,
-        tasksJson: JSON.stringify(plan.phases),
-        rationaleJson: JSON.stringify(plan.rationale),
-        budgetJson: JSON.stringify(plan.budget),
+        tasksJson: JSON.stringify(draftPlan.phases),
+        rationaleJson: JSON.stringify(draftPlan.rationale),
+        budgetJson: JSON.stringify(draftPlan.budget),
       },
     });
 
@@ -850,52 +1085,139 @@ export async function requestDiagnosticReview(
   return { ok: true };
 }
 
-/** 补测：创建新会话；旧报告保留，新报告不覆盖。 */
+/** 补测：创建只覆盖低置信度/缺测维度的新会话；旧基线在用户确认前保持有效。 */
 export async function createRetestSession(
   prisma: PrismaClient,
   reportId: string,
 ): Promise<{ ok: true; sessionId: string } | { ok: false; code: string; message: string }> {
   const report = await prisma.placementReport.findUnique({
     where: { id: reportId },
-    include: { session: true },
+    include: diagnosticReportInclude,
   });
   if (!report) return { ok: false, code: 'NOT_FOUND', message: '报告不存在' };
   const goal = report.session.goalSnapshotJson
     ? (JSON.parse(report.session.goalSnapshotJson) as { goals?: string[]; background?: Record<string, unknown> })
     : {};
   const plan = parsePlan(report.session.planJson);
-  const created = await createDiagnosticSession(prisma, {
-    includeEmlr: plan.includeEmlr,
-    goals: goal.goals ?? [],
-    background: goal.background ?? {},
-  });
-  return { ok: true, sessionId: created.sessionId };
+  const inherited = await loadDiagnosticEvidenceChain(prisma, report);
+  const attempts = inherited.attempts;
+  const snapshots = inherited.snapshots;
+  const unresolved = attempts.filter((attempt) =>
+    ['INVALID', 'NEEDS_REVIEW', 'PENDING_EVAL'].includes(attempt.status)
+    && !attempts.some((later) => isLaterScored(attempt, later)),
+  );
+  const targetSkills = new Set<string>(unresolved.map((attempt) => attempt.item.skill));
+  const targetSubskills = new Set<string>();
+  for (const snapshot of snapshots) {
+    let coverage: { ratio?: unknown; expectedSubskills?: unknown; subskills?: unknown } = {};
+    try { coverage = JSON.parse(snapshot.coverageJson ?? '{}') as typeof coverage; } catch { /* legacy null */ }
+    const ratio = typeof coverage.ratio === 'number' ? coverage.ratio : null;
+    if (snapshot.needsFollowUp || !['MEDIUM', 'HIGH'].includes(snapshot.confidence)
+      || snapshot.evidenceCount < DIAG_SAMPLES_MEDIUM || ratio === null || ratio < READINESS_COVERAGE_MIN) {
+      targetSkills.add(snapshot.skill);
+      const expected = Array.isArray(coverage.expectedSubskills)
+        ? coverage.expectedSubskills.filter((value): value is string => typeof value === 'string')
+        : [];
+      const covered = Array.isArray(coverage.subskills)
+        ? coverage.subskills.filter((value): value is string => typeof value === 'string')
+        : [];
+      for (const subskill of expected) if (!covered.includes(subskill)) targetSubskills.add(subskill);
+    }
+  }
+  for (const skill of DIAGNOSTIC_CORE_SKILLS) {
+    if (attempts.filter((attempt) => attempt.item.skill === skill && attempt.status === 'SCORED').length < DIAG_SAMPLES_MEDIUM) {
+      targetSkills.add(skill);
+    }
+  }
+  if (targetSkills.size === 0) {
+    return { ok: false, code: 'PRECONDITION', message: '当前报告没有需要定向补测的低置信度或缺失维度' };
+  }
+  try {
+    const created = await createDiagnosticSession(prisma, {
+      includeEmlr: plan.includeEmlr,
+      goals: goal.goals ?? [],
+      background: goal.background ?? {},
+      retest: {
+        sourceReportId: report.id,
+        sourceEvidenceIds: attempts.map((attempt) => attempt.evidenceId).filter((id): id is string => Boolean(id)),
+        targetSkills: [...targetSkills],
+        targetSubskills: [...targetSubskills],
+        priorityItemIds: unresolved.map((attempt) => attempt.itemId),
+        attemptedItemIds: attempts.map((attempt) => attempt.itemId),
+      },
+    });
+    return { ok: true, sessionId: created.sessionId };
+  } catch (error) {
+    return { ok: false, code: 'PRECONDITION', message: error instanceof Error ? error.message : '无法创建定向补测' };
+  }
 }
 
 /** 删除会话及其证据与原始音频；用于隐私删除。 */
 export async function deleteDiagnosticSession(
   prisma: PrismaClient,
   sessionId: string,
-): Promise<{ ok: true } | { ok: false; code: string; message: string }> {
+): Promise<{ ok: true; warning?: string } | { ok: false; code: string; message: string }> {
   const attempts = await prisma.diagnosticAttempt.findMany({
     where: { sessionId },
     select: { evidenceId: true },
   });
   const evidenceIds = attempts.map((attempt) => attempt.evidenceId).filter((id): id is string => Boolean(id));
-  const audioPaths = [...new Set((await prisma.diagnosticAsset.findMany({
-    where: { attempt: { sessionId }, kind: 'AUDIO' },
-    select: { storagePath: true },
-  })).flatMap((asset) => asset.storagePath ? [asset.storagePath] : []))];
 
-  await prisma.$transaction(async (tx) => {
+  const { audioAssets, hasSharedAudio } = await prisma.$transaction(async (tx) => {
+    const sessionAssets = await tx.diagnosticAsset.findMany({
+      where: { attempt: { sessionId } },
+      select: { id: true, kind: true, storagePath: true },
+    });
+    const sessionAudioAssets = sessionAssets.filter(
+      (asset): asset is typeof asset & { storagePath: string } =>
+        asset.kind === 'AUDIO' && Boolean(asset.storagePath),
+    );
+    const storagePaths = [...new Set(sessionAudioAssets.map((asset) => {
+      const normalized = normalizeUploadReference(asset.storagePath, true);
+      if (!normalized) throw new Error('诊断音频路径不是合法的上传文件');
+      return normalized;
+    }))];
+    const candidates = new Map<string, { id: string; storagePath: string }>();
+    for (const relativePath of storagePaths) {
+      const asset = sessionAudioAssets.find((row) => normalizeUploadReference(row.storagePath, true) === relativePath)!;
+      if (await hasDiagnosticAudioReference(tx, relativePath, sessionAssets.map((row) => row.id))) {
+        continue;
+      }
+      candidates.set(relativePath, { id: asset.id, storagePath: relativePath });
+    }
+
+    // 每个待删文件先在同事务登记；任一路径校验或队列写入失败都会回滚会话删除。
+    for (const asset of candidates.values()) {
+      await queueDiagnosticAudioDeletion(tx, asset.id, asset.storagePath);
+    }
     if (evidenceIds.length > 0) {
       await tx.evidenceRecord.deleteMany({ where: { id: { in: evidenceIds } } });
     }
     await tx.diagnosticSession.delete({ where: { id: sessionId } });
+    return {
+      audioAssets: [...candidates.values()],
+      hasSharedAudio: candidates.size < storagePaths.length,
+    };
   });
-  // 仅在数据库删除提交后清理物理文件；旧 data URL 或非法路径会被安全删除函数忽略。
-  for (const storagePath of audioPaths) deleteUploadedFile(storagePath);
-  return { ok: true };
+
+  const warnings: string[] = [];
+  if (hasSharedAudio) warnings.push('部分诊断音频仍被引用，已保留文件');
+  for (const asset of audioAssets) {
+    try {
+      await deleteDiagnosticAudioWithoutReferences(asset.id, asset.storagePath);
+    } catch (error) {
+      console.error('diagnostic_audio_deletion_failed', { code: storageErrorCode(error) });
+      try {
+        await recordDiagnosticAudioDeletionFailure(asset.id, asset.storagePath, error);
+        warnings.push('部分诊断音频未能删除，已加入重试队列');
+      } catch (queueError) {
+        console.error('diagnostic_audio_deletion_queue_failed', { code: storageErrorCode(queueError) });
+        warnings.push('部分诊断音频未能删除，且重试记录更新失败，请检查存储与数据库状态');
+      }
+      continue;
+    }
+  }
+  return { ok: true, ...(warnings.length > 0 ? { warning: [...new Set(warnings)].join('；') } : {}) };
 }
 
 export function isDiagnosticSkill(value: string): value is DiagnosticSkill {

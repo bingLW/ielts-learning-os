@@ -18,7 +18,6 @@ import {
   CORE_MIN_RATIO,
   MIN_TASK_MINUTES,
   P0_CAP_RATIO,
-  SHORT_PLAN_MAX_MINUTES,
 } from '../../constants';
 import type { StageCode } from '../../types';
 

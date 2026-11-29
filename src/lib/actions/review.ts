@@ -184,7 +184,6 @@ export async function batchReviewAction(
 
   let affected = 0;
   for (const id of ids) {
-    // eslint-disable-next-line no-await-in-loop -- 逐条延期需要独立事务，避免互相覆盖
     const outcome = await postponeOne(id);
     if (outcome.ok) affected += 1;
   }

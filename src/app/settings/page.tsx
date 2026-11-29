@@ -3,12 +3,14 @@
  */
 
 import { getProfile } from '@/lib/queries/profile';
+import { listPendingFileDeletionRetries } from '@/lib/services/fileDeletionRetry';
 import { SettingsBody } from '@/components/settings/SettingsBody';
 
 export const dynamic = 'force-dynamic';
 
 export default async function SettingsPage() {
   const profile = await getProfile();
+  const pendingFileDeletions = await listPendingFileDeletionRetries();
 
   return (
     <SettingsBody
@@ -25,6 +27,10 @@ export default async function SettingsPage() {
         aiEnabled: profile.aiEnabled,
         lastExportedAt: profile.lastExportedAt ? profile.lastExportedAt.toISOString() : null,
       }}
+      pendingFileDeletions={pendingFileDeletions.map((retry) => ({
+        ...retry,
+        updatedAt: retry.updatedAt.toISOString(),
+      }))}
     />
   );
 }

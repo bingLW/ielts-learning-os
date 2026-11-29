@@ -15,6 +15,7 @@
 import { PrismaClient } from '@prisma/client';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { today } from '../src/lib/date';
 import {
   GOAL_TYPES,
   GOAL_TYPE_LABEL_ZH,
@@ -371,7 +372,7 @@ async function seedProfile(prisma: PrismaClient): Promise<void> {
 }
 
 async function seedStages(prisma: PrismaClient): Promise<void> {
-  const todayStr = new Date(Date.now() + 8 * 60 * 60 * 1000).toISOString().slice(0, 10);
+  const todayStr = today(new Date(), 'Asia/Singapore');
   let acceptanceCount = 0;
 
   for (const stageSeed of STAGE_SEEDS) {
@@ -459,7 +460,7 @@ async function seedSkillAllocations(prisma: PrismaClient): Promise<void> {
 
   // IELTS_INTENSIVE 无内置配比（必须由用户按目标分数自行配置），因此不预置
   const seeded: StageProfileCode[] = STAGE_PROFILE_CODES.filter((p) => p !== 'IELTS_INTENSIVE');
-  const todayStr = new Date(Date.now() + 8 * 60 * 60 * 1000).toISOString().slice(0, 10);
+  const todayStr = today(new Date(), 'Asia/Singapore');
 
   for (const profileCode of seeded) {
     const allocation = STAGE_ALLOCATION[profileCode];
@@ -509,8 +510,8 @@ async function seedLearningGoals(prisma: PrismaClient): Promise<void> {
           goalType,
           name: GOAL_TYPE_LABEL_ZH[goalType],
           targetValue: goalType === 'GENERAL_ENGLISH' ? 'B2' : undefined,
-          status: 'ACTIVE',
-          note: `${GOAL_TYPE_LABEL_ZH[goalType]} - 自动初始化目标`,
+          status: 'PAUSED',
+          note: `${GOAL_TYPE_LABEL_ZH[goalType]} - 自动初始化目标，等待首次向导选择`,
         },
       });
       created += 1;
@@ -565,9 +566,9 @@ async function seedPlanTaskAttributes(prisma: PrismaClient): Promise<void> {
   let updated = 0;
 
   for (const task of tasks) {
-    const module = task.module as ModuleId;
-    const newTrack = MODULE_TRACK[module] ?? 'GENERAL_ENGLISH';
-    const newSkill = MODULE_TO_PRIMARY[module] ?? 'FOUNDATION';
+    const moduleId = task.module as ModuleId;
+    const newTrack = MODULE_TRACK[moduleId] ?? 'GENERAL_ENGLISH';
+    const newSkill = MODULE_TO_PRIMARY[moduleId] ?? 'FOUNDATION';
 
     if (task.track !== newTrack || task.primarySkill !== newSkill) {
       await prisma.planTask.update({

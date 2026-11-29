@@ -462,6 +462,20 @@ export const DIAGNOSTIC_ITEM_SEEDS: DiagnosticItemSeed[] = [
     rubric: { version: 'wr.v1', dimensions: WRITING_RUBRIC },
     sortOrder: 610,
   },
+  {
+    itemCode: 'WR-OPINION-B1',
+    skill: 'WRITING',
+    subskill: 'opinion_support',
+    targetLevelMin: 'A2',
+    targetLevelMax: 'B1',
+    difficulty: 3,
+    taskType: 'OPEN_TASK',
+    sourceType: 'RUBRIC',
+    prompt:
+      'Write 80–120 words stating whether students should study in short daily sessions or one long weekly session. Give a clear opinion, two supporting reasons, and one example. 独立写作，不使用翻译或 AI；写完后不要自行修改原稿。',
+    rubric: { version: 'wr.v1', dimensions: WRITING_RUBRIC },
+    sortOrder: 620,
+  },
 
   // ── EMLR（可选） ────────────────────────────────────────────
   {
@@ -524,14 +538,14 @@ export async function ensureDiagnosticBank(prisma: PrismaClient): Promise<{ blue
       id: 'diag-bp-core',
       code: DIAGNOSTIC_BLUEPRINT_CODE,
       version: DIAGNOSTIC_BLUEPRINT_VERSION,
-      title: 'v2.4.1 初始能力诊断（Pre-A1–B2 抽样）',
+      title: 'v2.7.2 初始能力诊断（Pre-A1–B2 抽样）',
       description:
         '四项核心技能 + 三项辅助能力抽样；不是官方 CEFR 认证，覆盖不足处会明确标注。',
       active: true,
     },
     update: {
       version: DIAGNOSTIC_BLUEPRINT_VERSION,
-      title: 'v2.4.1 初始能力诊断（Pre-A1–B2 抽样）',
+      title: 'v2.7.2 初始能力诊断（Pre-A1–B2 抽样）',
       active: true,
     },
   });
@@ -583,6 +597,7 @@ export function pickInitialItemCodes(includeEmlr: boolean): string[] {
     'SP-PROD-A2',
     'SP-INT-B1',
     'WR-DESC-A2',
+    'WR-OPINION-B1',
   ];
   if (includeEmlr) codes.push('EMLR-APPLY-B1');
   return codes;

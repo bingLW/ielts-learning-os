@@ -8,11 +8,19 @@
  * - **归属行删除**：`VocabularyItemSource` 里 `sourceRef = materialId` 的那几行
  *   是「词条来自这份材料」的登记，材料删了要一并删（只删归属行，**不删词条**）；
  * - 账本保留：`AICallLog.materialId` 置 null，费用仍可按 job id 追溯；
- * - 磁盘目录在事务成功后删除（删文件不可回滚，放最后），失败只降级为 warning。
+ * - 磁盘目录在事务提交后删除；删除前先在同事务持久化待清理记录，
+ *   物理删除失败只降级为 warning，队列保留 PENDING 供后续重试。
  */
 
 import { prisma } from '@/lib/prisma';
-import { deleteMaterialDir } from '@/lib/storage';
+import { storageErrorCode } from '@/lib/storage';
+import {
+  deleteMaterialDirectoryWithoutReferences,
+  hasMaterialDirectoryReference,
+  MaterialDeletionConflictError,
+  queueMaterialFileDeletion,
+  recordMaterialFileDeletionFailure,
+} from '@/lib/services/fileDeletionRetry';
 
 export interface MaterialDeletionResult {
   /** 显式删除的行数（17 张派生表 + 归属行 + 材料主行）。 */
@@ -57,8 +65,27 @@ export async function deleteMaterialWithCascade(
     })
     .then((rows) => rows.length);
 
+  const materialAssetIds = await prisma.materialAsset.findMany({
+    where: { materialId },
+    select: { id: true },
+  }).then((rows) => rows.map((row) => row.id));
+  if (await hasMaterialDirectoryReference(prisma, materialId, materialAssetIds)) {
+    throw new MaterialDeletionConflictError();
+  }
+
   let deletedRows = 0;
   await prisma.$transaction(async (tx) => {
+    // 先落可重试清理记录；写队列失败时整个业务删除一起回滚。
+    await queueMaterialFileDeletion(tx, materialId);
+
+    const ownedAssets = await tx.materialAsset.findMany({
+      where: { materialId },
+      select: { id: true },
+    });
+    if (await hasMaterialDirectoryReference(tx, materialId, ownedAssets.map((row) => row.id))) {
+      throw new MaterialDeletionConflictError();
+    }
+
     const track = (result: { count: number }): void => {
       deletedRows += result.count;
     };
@@ -92,9 +119,17 @@ export async function deleteMaterialWithCascade(
 
   let warning: string | null = null;
   try {
-    deleteMaterialDir(materialId);
-  } catch {
-    warning = '派生文件目录未能删除，可稍后重试或手动清理';
+    await deleteMaterialDirectoryWithoutReferences(materialId);
+  } catch (error) {
+    console.error('material_file_deletion_failed', { materialId, code: storageErrorCode(error) });
+    try {
+      await recordMaterialFileDeletionFailure(materialId, error);
+      warning = '派生文件目录未能删除，已加入重试队列；材料记录已删除';
+    } catch (queueError) {
+      console.error('material_file_deletion_queue_failed', { materialId, code: storageErrorCode(queueError) });
+      warning = '材料记录已删除，但文件清理失败且重试记录更新失败，请检查存储与数据库状态';
+    }
+    return { deletedRows, keptVocabularyItems, keptPlanTasks, keptAttempts, warning };
   }
 
   return { deletedRows, keptVocabularyItems, keptPlanTasks, keptAttempts, warning };

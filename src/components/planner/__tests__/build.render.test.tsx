@@ -128,7 +128,7 @@ describe('T12 渲染：/planner/build', () => {
       { ...base, taskId: 'carry-task-4', action: 'ABANDON', finalPriority: null, reason: '超过顺延上限', destination: 'CANCELLED / 保留历史' },
     ];
     const carryover: CarryoverPreview = {
-      asOfDate: '2026-11-25', budgetMinutes: 60, fingerprint: 'a'.repeat(64), decisions,
+      asOfDate: '2026-11-25', budgetMinutes: 60, fingerprint: 'a'.repeat(64), baselineReportId: 'baseline-fixture', decisions,
       promotedCount: 1, demotedCount: 1, backlogCount: 1, abandonedCount: 1, overflowCount: 0, warnings: [],
     };
     const html = renderToStaticMarkup(<CarryoverPanel carryover={carryover} />);

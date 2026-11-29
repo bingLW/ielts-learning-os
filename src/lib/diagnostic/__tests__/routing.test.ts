@@ -85,7 +85,7 @@ describe('难度路由', () => {
     const decision = decideNextObjectiveItem({
       items,
       skill: 'LISTENING',
-      attemptedCount: 2,
+      attemptedCount: 3,
       lastDifficulty: 2,
       lastCorrect: true,
       seenItemIds: ['l2', 'l3'],
@@ -122,6 +122,20 @@ describe('置信度与画像聚合', () => {
     expect(profile.estimatedLevel).toBeNull();
     expect(profile.confidence).toBe('LOW');
     expect(profile.needsFollowUp).toBe(true);
+  });
+
+  it('必需维度为空时覆盖率保持未知，不把有样本冒充 100%', () => {
+    const profile = estimateSkillProfile('LISTENING', [sample('A2'), sample('A2'), sample('A2')], []);
+    expect(profile.coverageRatio).toBeNull();
+    expect(profile.needsFollowUp).toBe(true);
+    expect(profile.limitations.join('')).toContain('覆盖率未知');
+  });
+
+  it('必需维度和证据都为空时覆盖率仍是未知，不是 0', () => {
+    const profile = estimateSkillProfile('LISTENING', [], []);
+    expect(profile.coverageRatio).toBeNull();
+    expect(profile.needsFollowUp).toBe(true);
+    expect(profile.limitations.join('')).toContain('覆盖率未知');
   });
 
   it('单样本只给范围，不给单一等级', () => {

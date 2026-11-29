@@ -48,6 +48,12 @@ export function DangerZone({ preview }: DangerZoneProps) {
         show(result.error, 'error');
         return;
       }
+      if (result.data.warning) {
+        show(`材料记录已删除。${result.data.warning}`, 'error');
+        // 给清理告警留出阅读时间；设置页会保留可重试队列。
+        window.setTimeout(() => router.push('/materials'), 2500);
+        return;
+      }
       show(`已删除材料，共清理 ${result.data.deletedRows} 行派生数据`, 'success');
       // 材料已经不存在，回材料库（刷新当前页会 404）
       router.push('/materials');

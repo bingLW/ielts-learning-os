@@ -18,10 +18,13 @@
 #   2) 即便当前 PRAGMA journal_mode = delete（本仓库现状），cp 也只是逐字节搬运：
 #      若复制期间应用正在执行跨多条语句的事务、或回滚日志 -journal 尚未清理，
 #      cp 得到的可能是一个中间状态，无法保证跨语句写入的原子性。
-#   3) sqlite3 的 .backup 走 SQLite 官方 sqlite3_backup_* API：在源库上按页复制并
-#      持有读锁，产出的是一个自洽的、可直接打开的一致性快照；源库后续写入不影响它。
-#      VACUUM INTO 是等价方案（需求明确允许）；.backup 按页原样复制、不改变 rowid，
-#      因此作为首选，VACUUM INTO 作为失败时的自动退化方案。
+#   3) sqlite3 的 .backup 走 SQLite 官方 sqlite3_backup_* API，在源库上按页复制并
+#      协调并发写入，产出的是一个自洽的、可直接打开的数据库快照；源库后续写入不影响它。
+#      这里不承诺“原样复制”或 rowid 永不改变；VACUUM INTO 作为失败时的自动退化方案。
+#   4) 已知限制：DB 快照与随后复制的 uploads 不共享同一个锁定时点，脚本也不会引入
+#      应用停机锁。并发新增/删除/改写可能造成引用缺失、大小或 sha256 不符（helper 会
+#      拒绝发布），也可能形成孤儿文件（只报告、不删除）；无 checksum 且同大小的改写
+#      无法仅靠现有元数据识别。因此 DB + uploads 不是跨文件系统的原子快照。
 #
 # 实现要点：
 #   - 先写到 *.db.partial 临时名，自检通过后才 mv 发布成 dev-*.db，
@@ -41,7 +44,8 @@
 # 环境变量：
 #   IELTS_DB_PATH      源库路径，默认 $PROJECT_ROOT/prisma/dev.db
 #   IELTS_BACKUP_DIR   备份目录，默认 $PROJECT_ROOT/backups
-#   IELTS_UPLOADS_DIR  uploads 源目录，默认 $PROJECT_ROOT/storage/uploads
+#   IELTS_STORAGE_ROOT 本地存储根目录，默认 $PROJECT_ROOT/storage
+#   IELTS_UPLOADS_DIR  uploads 源目录，默认 $IELTS_STORAGE_ROOT/uploads（覆盖上述根目录设置）
 #   IELTS_BACKUP_KEEP  保留份数上限，默认 14（只统计完整 bundle，默认不删除）
 #   IELTS_SNAPSHOT_METHOD  auto（默认，.backup 失败自动退化 VACUUM INTO）/ backup / vacuum
 # =============================================================================
@@ -61,7 +65,8 @@ METHOD="${IELTS_SNAPSHOT_METHOD:-auto}"
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 DB_PATH="${IELTS_DB_PATH:-$PROJECT_ROOT/prisma/dev.db}"
-UPLOADS_DIR="${IELTS_UPLOADS_DIR:-$PROJECT_ROOT/storage/uploads}"
+STORAGE_ROOT="${IELTS_STORAGE_ROOT:-$PROJECT_ROOT/storage}"
+UPLOADS_DIR="${IELTS_UPLOADS_DIR:-$STORAGE_ROOT/uploads}"
 BACKUP_DIR="${IELTS_BACKUP_DIR:-$PROJECT_ROOT/backups}"
 BUNDLE_HELPER="$SCRIPT_DIR/backup-bundle.mjs"
 
@@ -81,7 +86,7 @@ usage() {
     "  --prune           额外列出超出保留上限的旧备份（仍不删除）" \
     "  --prune --yes     两者同时给出时，先打印完整待删清单，再逐文件 rm -f 清理" \
     "" \
-    "环境变量：IELTS_DB_PATH / IELTS_UPLOADS_DIR / IELTS_BACKUP_DIR / IELTS_BACKUP_KEEP" \
+    "环境变量：IELTS_DB_PATH / IELTS_STORAGE_ROOT / IELTS_UPLOADS_DIR / IELTS_BACKUP_DIR / IELTS_BACKUP_KEEP" \
     "          IELTS_SNAPSHOT_METHOD / NODE_BIN / IELTS_SQLITE3"
 }
 
@@ -274,6 +279,7 @@ printf '  备份目录  ：%s\n' "$BACKUP_DIR"
 printf '  目标文件  ：%s\n' "$NAME"
 printf '  uploads   ：%s\n' "$UPLOADS_DIR"
 printf '  生成方式  ：sqlite3 .backup / VACUUM INTO + 安全 ustar bundle（非 cp）\n'
+printf '  已知限制：DB 快照与 uploads 复制非同一锁定时点；脚本不加应用停机锁。\n'
 printf '\n'
 
 SNAPSHOT_OK=0
@@ -313,7 +319,8 @@ else
 fi
 
 # 在私有暂存目录固化 uploads，再生成 manifest/checksums 和安全 ustar。
-# helper 会拒绝 symlink/特殊文件/超限文件，并验证全表行数、integrity、FK、版本账本。
+# helper 会拒绝 symlink/特殊文件/超限文件，并验证全表行数、integrity、FK、版本账本、
+# 六类业务附件引用的存在/大小/sha256；未被引用的 uploads 文件只作为孤儿报告，不删除。
 printf '== 生成 DB + uploads bundle ==\n'
 if ! "$NODE_BIN" "$BUNDLE_HELPER" create \
   --db "$SNAPSHOT_PARTIAL" --uploads "$UPLOADS_DIR" --output "$PARTIAL" \

@@ -14,6 +14,7 @@ const CARRYOVER: CarryoverPreview = {
   asOfDate: AS_OF,
   budgetMinutes: 60,
   fingerprint: 'a'.repeat(64),
+  baselineReportId: 'baseline-fixture',
   promotedCount: 1,
   demotedCount: 0,
   backlogCount: 0,

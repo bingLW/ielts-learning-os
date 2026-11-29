@@ -1138,7 +1138,7 @@ export async function updateExternalAiConsentAction(
 ): Promise<ActionResult<{ updated: true }>> {
   const parsed = updateExternalAiConsentSchema.safeParse(raw);
   if (!parsed.success) return failValidation(parsed.error);
-  const { acknowledged: _acknowledged, ...consent } = parsed.data;
+  const consent = { externalAiConsent: parsed.data.externalAiConsent };
   const updated = await prisma.learnerProfile.updateMany({
     where: { id: 'default' },
     data: consent,

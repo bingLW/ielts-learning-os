@@ -200,6 +200,9 @@ export function DiagnosticWorkspace({ session, recordingConsent }: DiagnosticWor
           <Link href="/diagnostics" className={buttonClass('ghost', 'sm')}>
             返回诊断首页
           </Link>
+          <Link href="/first-use" className={buttonClass('ghost', 'sm')}>
+            返回首次向导
+          </Link>
         </div>
       </div>
 

@@ -48,10 +48,8 @@ export function aiLevelAllowedForAction(
 }
 
 /** 独立产出只认 A0；A4 永远不算，其他级别也不算。 */
-export function aiUsageIndependent(
-  level: AssistanceLevel,
-  _actionType: AIActionType,
-): boolean {
+export function aiUsageIndependent(level: AssistanceLevel, actionType: AIActionType): boolean;
+export function aiUsageIndependent(level: AssistanceLevel): boolean {
   return level === 'A0';
 }
 

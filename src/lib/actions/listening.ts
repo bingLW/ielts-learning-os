@@ -13,6 +13,7 @@ import { ok, fail, failValidation } from '@/lib/result';
 import type { ActionResult } from '@/lib/types';
 import {
   deleteUploadedFile,
+  storageErrorCode,
   writeUploadedFile,
 } from '@/lib/storage';
 import {
@@ -50,6 +51,17 @@ import {
 
 // ───────────────────────── 音频资产 ─────────────────────────
 
+/** DB 登记失败时只清理本次新建文件；清理失败必须显式告警，不能伪装成功。 */
+function compensateUploadedFile(relativePath: string): boolean {
+  try {
+    deleteUploadedFile(relativePath);
+    return true;
+  } catch (error) {
+    console.error('audio_upload_compensation_failed', { code: storageErrorCode(error) });
+    return false;
+  }
+}
+
 /**
  * 上传音频：multipart 的 file 字段 + JSON 元数据。
  * 服务端校验 MIME / 大小 / 扩展名，计算 sha256 落盘，DB 存元数据。
@@ -70,7 +82,12 @@ export async function uploadAudioAction(formData: FormData): Promise<
     return failValidation(error as never);
   }
 
-  const bytes = Buffer.from(await file.arrayBuffer());
+  let bytes: Buffer;
+  try {
+    bytes = Buffer.from(await file.arrayBuffer());
+  } catch {
+    return fail('INTERNAL', '读取音频文件失败，请重新选择文件');
+  }
   const fileName = meta.fileName ?? file.name;
   const declaredMimeType = meta.mimeType ?? file.type;
   if (meta.mimeType && file.type && meta.mimeType.split(';', 1)[0].trim().toLowerCase() !== file.type.split(';', 1)[0].trim().toLowerCase()) {
@@ -109,9 +126,9 @@ export async function uploadAudioAction(formData: FormData): Promise<
       },
     });
   } catch {
-    // DB 写入失败时只清理本次刚创建的文件，不能留下孤立文件。
-    deleteUploadedFile(stored.relativePath);
-    return fail('INTERNAL', '音频登记失败');
+    // DB 写入失败时只清理本次刚创建的文件，不能留下数据库孤儿行。
+    const cleaned = compensateUploadedFile(stored.relativePath);
+    return fail('INTERNAL', cleaned ? '音频登记失败，已清理本次文件' : '音频登记失败，且本次文件清理失败，请检查存储目录');
   }
 
   revalidatePath('/listening');
@@ -129,7 +146,20 @@ export async function uploadRecordingAction(formData: FormData): Promise<
   const sessionIdRaw = formData.get('sessionId');
   const durationRaw = formData.get('durationSec');
 
-  const bytes = Buffer.from(await file.arrayBuffer());
+  const profile = await prisma.learnerProfile.findUnique({
+    where: { id: 'default' },
+    select: { recordingConsent: true },
+  });
+  if (!profile?.recordingConsent) {
+    return fail('PRECONDITION', '尚未获得录音同意，不能保存录音；请先在设置中明确同意');
+  }
+
+  let bytes: Buffer;
+  try {
+    bytes = Buffer.from(await file.arrayBuffer());
+  } catch {
+    return fail('INTERNAL', '读取录音文件失败，请重新选择文件');
+  }
   const durationValue = durationRaw === null || durationRaw === '' ? undefined : Number(durationRaw);
   let validated;
   try {
@@ -169,8 +199,8 @@ export async function uploadRecordingAction(formData: FormData): Promise<
       },
     });
   } catch {
-    deleteUploadedFile(stored.relativePath);
-    return fail('INTERNAL', '录音登记失败');
+    const cleaned = compensateUploadedFile(stored.relativePath);
+    return fail('INTERNAL', cleaned ? '录音登记失败，已清理本次文件' : '录音登记失败，且本次文件清理失败，请检查存储目录');
   }
 
   revalidatePath('/speaking');

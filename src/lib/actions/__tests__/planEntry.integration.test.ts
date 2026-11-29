@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createTestDb } from '@/lib/__tests__/helpers/testDb';
+import { createDiagnosticBaselineFixture } from '@/lib/__tests__/helpers/diagnosticBaseline';
 import { addDays, today } from '@/lib/date';
 
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn(), revalidateTag: vi.fn() }));
@@ -15,6 +16,7 @@ const EDIT_DATE = addDays(PLAN_DATE, 1);
 const SCHEDULE_ID = 'entry-retest';
 
 beforeAll(async () => {
+  await createDiagnosticBaselineFixture(prisma, { active: true });
   await prisma.stage.create({
     data: { id: STAGE_ID, code: 'S3_B1_IELTS', nameZh: '入口测试阶段', estDaysMin: 30, status: 'ACTIVE' },
   });

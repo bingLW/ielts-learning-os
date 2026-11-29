@@ -9,7 +9,6 @@
 import { revalidatePath } from 'next/cache';
 import { z } from 'zod';
 import {
-  BUDGET_INITIAL_SUGGESTION,
   BUDGET_MINUTES_MAX,
   BUDGET_MINUTES_MIN,
   tierCodeOf,
@@ -18,6 +17,8 @@ import { budgetTypeOf, clampBudgetMinutes } from '@/lib/queries/budget';
 import { prisma } from '@/lib/prisma';
 import { fail, failValidation, ok } from '@/lib/result';
 import { dateString } from '@/lib/schema/common';
+import { setWeeklyTargetSchema, updatePlannerSettingsSchema } from '@/lib/schema/budget';
+import { savePlannerSettings, saveWeeklyTarget } from '@/lib/services/budgetSettings';
 import type { ActionResult, BudgetSource } from '@/lib/types';
 
 const setBudgetSchema = z.object({
@@ -92,97 +93,26 @@ export async function setBudgetAction(
   return ok({ budgetId, replanNeeded });
 }
 
-const updatePlannerSettingsSchema = z.object({
-  defaultDailyMinutes: z.coerce
-    .number()
-    .int('必须为整数')
-    .min(BUDGET_MINUTES_MIN, `不得少于 ${BUDGET_MINUTES_MIN} 分钟`)
-    .max(BUDGET_MINUTES_MAX, `不得超过 ${BUDGET_MINUTES_MAX} 分钟`)
-    .optional(),
-  weekdayProfiles: z
-    .array(
-      z.coerce
-        .number()
-        .int('必须为整数')
-        .min(0, '不得为负数')
-        .max(BUDGET_MINUTES_MAX, `不得超过 ${BUDGET_MINUTES_MAX} 分钟`),
-    )
-    .length(7, '必须提供 7 个值（周日..周六）')
-    .optional(),
-  weeklyTargetMinutes: z.coerce
-    .number()
-    .int('必须为整数')
-    .min(0, '不得为负数')
-    .nullable()
-    .optional(),
-});
-
 export async function updatePlannerSettingsAction(
   input: z.infer<typeof updatePlannerSettingsSchema>,
 ): Promise<ActionResult<void>> {
   const parsed = updatePlannerSettingsSchema.safeParse(input);
   if (!parsed.success) return failValidation(parsed.error);
-  const { defaultDailyMinutes, weekdayProfiles, weeklyTargetMinutes } = parsed.data;
 
-  const data: Record<string, unknown> = {};
-  if (typeof defaultDailyMinutes === 'number') data.defaultDailyMinutes = defaultDailyMinutes;
-  if (weekdayProfiles) data.weekdayProfiles = JSON.stringify(weekdayProfiles);
-  if (weeklyTargetMinutes !== undefined) data.weeklyTargetMinutes = weeklyTargetMinutes;
-
-  await prisma.plannerSettings.upsert({
-    where: { id: 1 },
-    update: { ...data, isUserConfirmed: true },
-    create: {
-      id: 1,
-      defaultDailyMinutes: defaultDailyMinutes ?? BUDGET_INITIAL_SUGGESTION,
-      weekdayProfiles: JSON.stringify(weekdayProfiles ?? [60, 60, 60, 60, 60, 60, 0]),
-      minTaskMinutes: 5,
-      weeklyTargetMinutes: weeklyTargetMinutes ?? null,
-      priorityPolicy: JSON.stringify({ p0CapRatio: 0.6, coreMinRatio: 0.3 }),
-      isUserConfirmed: true,
-    },
-  });
+  await savePlannerSettings(prisma, parsed.data);
 
   revalidatePath('/settings');
   revalidatePath('/plan');
   return ok(undefined);
 }
 
-const setWeeklyTargetSchema = z.object({
-  weekStart: dateString,
-  targetMinutes: z.coerce
-    .number()
-    .int('必须为整数')
-    .min(1, '周目标必须大于 0'),
-  note: z.string().max(500, '备注不得超过 500 字').optional(),
-});
-
 export async function setWeeklyTargetAction(
   input: z.infer<typeof setWeeklyTargetSchema>,
 ): Promise<ActionResult<{ weeklyTargetId: string }>> {
   const parsed = setWeeklyTargetSchema.safeParse(input);
   if (!parsed.success) return failValidation(parsed.error);
-  const { weekStart, targetMinutes, note } = parsed.data;
 
-  const existing = await prisma.weeklyTarget.findUnique({ where: { weekStart } });
-  let weeklyTargetId: string;
-  if (existing) {
-    const updated = await prisma.weeklyTarget.update({
-      where: { id: existing.id },
-      data: { targetMinutes, note: note ?? null, status: 'ADJUSTED' },
-    });
-    weeklyTargetId = updated.id;
-  } else {
-    const created = await prisma.weeklyTarget.create({
-      data: {
-        weekStart,
-        targetMinutes,
-        source: 'USER',
-        note: note ?? null,
-      },
-    });
-    weeklyTargetId = created.id;
-  }
+  const weeklyTargetId = await saveWeeklyTarget(prisma, parsed.data);
 
   revalidatePath('/plan');
   revalidatePath('/weekly');

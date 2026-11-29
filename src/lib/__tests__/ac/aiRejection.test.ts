@@ -173,6 +173,64 @@ afterAll(async () => {
   cleanup();
 });
 
+describe('正式计划快照不可变', () => {
+  it('AI 记账事务发现快照已被正式版本引用时回滚候选和决策', async () => {
+    const input = {
+      purpose: 'GENERATE' as const, asOfDate: AS_OF, horizonDays: 1,
+      stageId: STAGE_ID, budgetOverrideMinutes: 60,
+    };
+    const initial = await buildPlan({ ...input, allowAi: false });
+    expect(initial.ok).toBe(true);
+    if (!initial.ok) return;
+    const snapshotId = initial.data.snapshotId;
+    const before = await snapshotState(snapshotId);
+
+    completeSpy.mockImplementationOnce(async (request) => {
+      if (request.kind === 'plan_suggest_candidates') {
+        await prisma.planVersion.create({ data: {
+          planDate: AS_OF, version: 77, changeSource: 'GENERATE', snapshotId,
+        } });
+        return completionOk({ picks: [{ candidate_key: KEY_SHORT, why: '并发确认', suggested_order: 1 }] });
+      }
+      return completionOk({ tasks: [] });
+    });
+
+    try {
+      const result = await buildPlan({ ...input, allowAi: true });
+      expect(result).toMatchObject({ ok: false, code: 'CONFLICT', error: expect.stringContaining('正式计划版本引用') });
+      expect(await snapshotState(snapshotId)).toEqual(before);
+    } finally {
+      await prisma.planVersion.deleteMany({ where: { snapshotId } });
+    }
+  });
+
+  it('Provider 调用前拒绝已确认快照，不产生外部 AI 请求', async () => {
+    const initial = await buildPlan({
+      purpose: 'GENERATE', asOfDate: AS_OF, horizonDays: 1,
+      stageId: STAGE_ID, budgetOverrideMinutes: 60, allowAi: false,
+    });
+    expect(initial.ok).toBe(true);
+    if (!initial.ok) return;
+    const before = await snapshotState(initial.data.snapshotId);
+    await prisma.planVersion.create({ data: {
+      planDate: AS_OF, version: 78, changeSource: 'GENERATE', snapshotId: initial.data.snapshotId,
+    } });
+    completeSpy.mockClear();
+
+    try {
+      const result = await buildPlan({
+        purpose: 'GENERATE', asOfDate: AS_OF, horizonDays: 1,
+        stageId: STAGE_ID, budgetOverrideMinutes: 60, allowAi: true,
+      });
+      expect(result).toMatchObject({ ok: false, code: 'CONFLICT' });
+      expect(completeSpy).not.toHaveBeenCalled();
+      expect(await snapshotState(initial.data.snapshotId)).toEqual(before);
+    } finally {
+      await prisma.planVersion.deleteMany({ where: { snapshotId: initial.data.snapshotId } });
+    }
+  });
+});
+
 describe('AC-17 ⑤⑧ AI 建议超预算 → 整条拒绝（不裁剪）', () => {
   it('⑤ 20 分钟预算 + 60 分钟候选 → 不进 days + REJECTED_AI_OVER_BUDGET', async () => {
     mockPicks([KEY_LONG]);

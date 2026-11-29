@@ -5,7 +5,7 @@
  * 只保证数据里的 `nameZh` 与 `constants.STAGE_META` 一致。
  */
 
-import type { Stage } from '@prisma/client';
+import type { Prisma, Stage } from '@prisma/client';
 import {
   ACCEPTANCE_DIMENSION_LABEL_ZH,
   GATE_H3_WINDOW_DAYS,
@@ -31,14 +31,16 @@ import type {
   Verdict,
 } from '@/lib/types';
 
+type StageReader = typeof prisma | Prisma.TransactionClient;
+
 /** 当前 ACTIVE 阶段；没有则取 sortOrder 最小的一个。 */
-export async function getActiveStage(): Promise<Stage | null> {
-  const active = await prisma.stage.findFirst({
+export async function getActiveStage(db: StageReader = prisma): Promise<Stage | null> {
+  const active = await db.stage.findFirst({
     where: { status: 'ACTIVE' },
     orderBy: { sortOrder: 'asc' },
   });
   if (active) return active;
-  return prisma.stage.findFirst({ orderBy: { sortOrder: 'asc' } });
+  return db.stage.findFirst({ orderBy: { sortOrder: 'asc' } });
 }
 
 /** 全部阶段（seed 保证 4 行）。 */

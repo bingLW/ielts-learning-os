@@ -29,7 +29,6 @@ import {
   buildTypeWordsBackup,
   effectiveSeconds,
   parseTypeWordsBackup,
-  sessionInterval,
   type Interval,
 } from '@/lib/domain/vocabSync';
 import {

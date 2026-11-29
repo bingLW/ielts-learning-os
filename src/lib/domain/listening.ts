@@ -26,7 +26,6 @@ export function suggestListeningErrors(
   const heard = tokenize(firstListenText);
   if (ref.length === 0) return [];
 
-  const refSet = new Set(ref);
   const missed = ref.filter((word) => !heard.includes(word));
   const result: ListeningErrorType[] = [];
   if (missed.length > 0) result.push('MISSED_DETAIL');

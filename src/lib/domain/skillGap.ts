@@ -27,7 +27,7 @@
  * 同一事实存两个副本，早晚漂移。
  */
 
-import { PROFILE_REVIEW_DAYS, WEAKNESS_MIN_QUESTIONS } from '../constants';
+import { PROFILE_REVIEW_DAYS, READINESS_COVERAGE_MIN, WEAKNESS_MIN_QUESTIONS } from '../constants';
 import type { EvidenceConfidence } from '../types';
 
 /** 维度分层：OFFICIAL 进四项配比，AUXILIARY 永不进分母。 */
@@ -35,6 +35,24 @@ export type GapDimensionKind = 'OFFICIAL' | 'AUXILIARY';
 
 /** 缺口裁决（互斥：一个维度在一次快照里只有一个）。 */
 export type GapJudgement = 'GAP' | 'UNCERTAINTY' | 'UNKNOWN';
+
+export type GapDirection = 'COVERAGE' | 'SEVERITY' | 'UNKNOWN';
+
+function normalizeCoverageRatio(value: number | null): number | null {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 1
+    ? value
+    : null;
+}
+
+function normalizeAccuracyDelta(value: number | null): number | null {
+  return typeof value === 'number' && Number.isFinite(value) ? value : null;
+}
+
+export function deriveGapDirection(coverageRatio: number | null): GapDirection {
+  const normalized = normalizeCoverageRatio(coverageRatio);
+  if (normalized === null) return 'UNKNOWN';
+  return normalized < READINESS_COVERAGE_MIN ? 'COVERAGE' : 'SEVERITY';
+}
 
 /** 严重度下限：低于它不发射（证据显示该维度并不低于均值）。 */
 export const GAP_MIN_SEVERITY = 0.15;
@@ -89,6 +107,10 @@ export interface SkillGapDraft {
   independentCount: number;
   freshnessDays: number | null;
   coverageRatio: number | null;
+  /** 正数表示该维度相对四技能合并正确率更弱；null 表示未知。 */
+  accuracyDelta: number | null;
+  /** 由真实覆盖率派生；非法覆盖率按 UNKNOWN 处理。 */
+  gapDirection: GapDirection;
   /** 0..1；`UNCERTAINTY` / `UNKNOWN` 恒 0（不得用不确定性冒充严重度） */
   severity: number;
   reason: string;
@@ -135,50 +157,57 @@ export function clamp01(value: number): number {
 }
 
 /**
- * 严重度（§2.2.1）：四项加权。
+ * 严重度（§2.2.1）：已知缺口因子加权 + 新鲜度修正。
  *
- * 权重之和为 1，各项都先单独收敛到 0..1 —— 这样任意一项异常都不会把总分顶出范围。
+ * `accuracyDelta` / `coverageRatio` / `repeatedErrorCount` 只接受有限数：
+ * `null`、`NaN`、`Infinity` 都是未知，既不补中性分，也不收敛成 0/1，
+ * 而是完全不进入缺口因子计算。剩余已知因子按自身权重归一化到缺口项
+ * 总权重 0.9，避免「未知 = 没有缺口」暗中压低严重度；已知
+ * `accuracyDelta=0` 仍占据权重，与未知严格区分。三项都未知时返回 0，
+ * 不能仅凭新鲜度制造缺口。
  *
- * **三项输入（`accuracyDelta` / `coverageRatio` / `repeatedErrorCount`）都按
- * 「缺失 = 不知道 ≠ 确认为无」处理**：`null` 记 0.5 中性值；只有已知的
- * `<= 0` / 已测得的比例 / 真实的计数才按实际折算。
- *
- * 反例（曾经真的这么写过）：把 `accuracyDelta: null` 当 0、把
- * `repeatedErrorCount: null` 当 0，severity 会稳定落在 0.128 左右，
- * 于是**所有真实缺口都被 S6 静默抑制**，缺口池看起来是"正常的空态"。
- *
- * `freshnessDays === null` 是唯一例外：这种维度在 S1/S4 就被判成 `UNKNOWN`，
- * 根本走不到本函数，所以它记 0 不会造成上面那个问题。
+ * 全部已知时等价于原四项加权公式；`freshnessDays` 只提供 0..0.1 的修正，
+ * 不能放大其余因子或独立触发 GAP。公开函数签名与 0..1 返回契约保持不变。
  *
  * @param signal 输入信号
  */
 export function computeGapSeverity(signal: SkillGapSignal): number {
-  // 三项输入都按「缺失 = 不知道 ≠ 确认无」处理：
-  // - accuracyDelta > 0   → 已知更差，按差值折算
-  // - accuracyDelta <= 0  → 已知不差（真信号），记 0
-  // - accuracyDelta null  → **不是零，是"没测过"**，记 0.5（中性未知）
-  const accuracyDeficit =
-    signal.accuracyDelta === null
-      ? 0.5
-      : signal.accuracyDelta <= 0
-        ? 0
-        : clamp01(signal.accuracyDelta / 0.25);
-  const coverageDeficit =
-    signal.coverageRatio === null ? 0.5 : clamp01(1 - signal.coverageRatio);
-  // `0` 与 `null` 必须可区分：0 = 数过没有重复错误（真信号）；null = 没统计过（0.5）
-  const recurrenceDeficit =
-    signal.repeatedErrorCount === null
-      ? 0.5
-      : clamp01(signal.repeatedErrorCount / (WEAKNESS_MIN_QUESTIONS * 2));
-  const freshnessDeficit =
-    signal.freshnessDays === null ? 0 : clamp01(signal.freshnessDays / 180);
-
-  return clamp01(
-    0.45 * accuracyDeficit
-      + 0.25 * coverageDeficit
-      + 0.2 * recurrenceDeficit
-      + 0.1 * freshnessDeficit,
+  type GapFactor = { weight: number; value: number | null; deficit: (value: number) => number };
+  const factors: GapFactor[] = [
+    {
+      weight: 0.45,
+      value: signal.accuracyDelta,
+      deficit: (value) => (value <= 0 ? 0 : clamp01(value / 0.25)),
+    },
+    {
+      weight: 0.25,
+      value: signal.coverageRatio,
+      deficit: (value) => clamp01(1 - value),
+    },
+    {
+      weight: 0.2,
+      value: signal.repeatedErrorCount,
+      deficit: (value) => clamp01(value / (WEAKNESS_MIN_QUESTIONS * 2)),
+    },
+  ];
+  const knownFactors = factors.filter(
+    (factor): factor is GapFactor & { value: number } =>
+      typeof factor.value === 'number' && Number.isFinite(factor.value),
   );
+  const knownWeight = knownFactors.reduce((sum, factor) => sum + factor.weight, 0);
+  if (knownWeight === 0) return 0;
+
+  // 缺口项原始总权重为 0.9；新鲜度只占剩余的 0.1。
+  const gapSeverity = knownFactors.reduce(
+    (sum, factor) => sum + factor.weight * factor.deficit(factor.value),
+    0,
+  ) / knownWeight * 0.9;
+  const freshnessDeficit =
+    signal.freshnessDays === null || !Number.isFinite(signal.freshnessDays)
+      ? 0
+      : clamp01(signal.freshnessDays / 180);
+
+  return clamp01(gapSeverity + 0.1 * freshnessDeficit);
 }
 
 /** 维度展示名（reason 用中文，缺失时回落原值）。 */
@@ -218,7 +247,9 @@ export function splitGapsAndUncertainty(
     evidenceCount: signal.evidenceCount,
     independentCount: signal.independentCount,
     freshnessDays: signal.freshnessDays,
-    coverageRatio: signal.coverageRatio,
+    coverageRatio: normalizeCoverageRatio(signal.coverageRatio),
+    accuracyDelta: normalizeAccuracyDelta(signal.accuracyDelta),
+    gapDirection: deriveGapDirection(signal.coverageRatio),
     evidenceIds: [...signal.evidenceIds],
     missingEvidence: [...(signal.missingEvidence ?? [])],
     evidenceQuestions: signal.evidenceQuestions,

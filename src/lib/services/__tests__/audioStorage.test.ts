@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { randomBytes } from 'node:crypto';
@@ -25,11 +25,19 @@ function ebmlElement(id: number, data: Buffer): Buffer {
   if (data.length >= 127) throw new Error('fixture too large');
   return Buffer.concat([ebmlId(id), Buffer.from([0x80 | data.length]), data]);
 }
+function webmTracks(): Buffer {
+  const entry = ebmlElement(0xae, Buffer.concat([
+    ebmlElement(0xd7, Buffer.from([0x81])), ebmlElement(0x83, Buffer.from([1])), ebmlElement(0x86, Buffer.from('A_OPUS')),
+  ]));
+  return ebmlElement(0x1654ae6b, entry);
+}
 function webm(seconds = 1): Buffer {
   const duration = Buffer.alloc(8); duration.writeDoubleBE(seconds);
   const header = ebmlElement(0x1a45dfa3, ebmlElement(0x4282, Buffer.from('webm')));
   const info = ebmlElement(0x1549a966, ebmlElement(0x4489, duration));
-  return Buffer.concat([header, ebmlElement(0x18538067, info)]);
+  const block = ebmlElement(0xa3, Buffer.from([0x81, 0, 0, 0]));
+  const cluster = ebmlElement(0x1f43b675, Buffer.concat([ebmlElement(0xe7, Buffer.alloc(4)), block]));
+  return Buffer.concat([header, ebmlElement(0x18538067, Buffer.concat([info, webmTracks(), cluster]))]);
 }
 
 function mp3(): Buffer {
@@ -48,7 +56,14 @@ function m4a(): Buffer {
   const ftyp = mp4Atom('ftyp', Buffer.concat([Buffer.from('M4A '), Buffer.alloc(4), Buffer.from('M4A isom')]));
   const mvhd = Buffer.alloc(24); mvhd.writeUInt32BE(1000, 12); mvhd.writeUInt32BE(1000, 16);
   const hdlr = Buffer.alloc(12); hdlr.write('soun', 8);
-  const trak = mp4Atom('trak', mp4Atom('mdia', mp4Atom('hdlr', hdlr)));
+  const mdhd = Buffer.alloc(24); mdhd.writeUInt32BE(1000, 12); mdhd.writeUInt32BE(1000, 16);
+  const sampleEntry = Buffer.alloc(36); sampleEntry.writeUInt32BE(36, 0); sampleEntry.write('mp4a', 4);
+  const stsd = mp4Atom('stsd', Buffer.concat([Buffer.alloc(4), Buffer.from([0, 0, 0, 1]), sampleEntry]));
+  const stts = mp4Atom('stts', Buffer.concat([Buffer.from([0, 0, 0, 0, 0, 0, 0, 1]), Buffer.from([0, 0, 0, 1, 0, 0, 3, 232])]));
+  const stsz = mp4Atom('stsz', Buffer.from([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 1]));
+  const stbl = mp4Atom('stbl', Buffer.concat([stsd, stts, stsz]));
+  const minf = mp4Atom('minf', stbl);
+  const trak = mp4Atom('trak', mp4Atom('mdia', Buffer.concat([mp4Atom('mdhd', mdhd), mp4Atom('hdlr', hdlr), minf])));
   const moov = mp4Atom('moov', Buffer.concat([mp4Atom('mvhd', mvhd), trak]));
   return Buffer.concat([ftyp, moov, mp4Atom('mdat', Buffer.from([0]))]);
 }
@@ -59,7 +74,7 @@ function streamingWebm(seconds = 1, blockGroup = false): Buffer {
   const block = ebmlElement(0xa3, Buffer.from([0x81, 0, 0, 0]));
   const payload = blockGroup ? ebmlElement(0xa0, block) : block;
   const cluster = ebmlElement(0x1f43b675, Buffer.concat([ebmlElement(0xe7, timecode), payload]));
-  return Buffer.concat([header, ebmlId(0x18538067), Buffer.alloc(8, 0xff), info, cluster]);
+  return Buffer.concat([header, ebmlId(0x18538067), Buffer.alloc(8, 0xff), info, webmTracks(), cluster]);
 }
 function aacFrame(rateIndex: number): Buffer {
   const frame = Buffer.from([0xff, 0xf1, 0x50, 0x00, 0x00, 0xe0, 0xfc]);
@@ -133,6 +148,17 @@ describe('音频上传容器、声明与时长校验', () => {
     expect(() => validateAudioUpload({ bytes: wav(2), fileName: 'a.wav', declaredMimeType: 'audio/wav', declaredDurationSec: 0 })).toThrow(/不一致/);
     const accepted = validateAudioUpload({ bytes: wav(2), fileName: 'a.wav', declaredMimeType: 'audio/wav', declaredDurationSec: 1 });
     expect(accepted.durationSec).toBe(2);
+  });
+
+  it('拒绝只有容器元数据、没有音轨或音频采样表的 WebM/M4A', () => {
+    const header = ebmlElement(0x1a45dfa3, ebmlElement(0x4282, Buffer.from('webm')));
+    const info = ebmlElement(0x1549a966, Buffer.alloc(0));
+    const block = ebmlElement(0xa3, Buffer.from([0x81, 0, 0, 0]));
+    expect(() => inspectAudio(Buffer.concat([header, ebmlElement(0x18538067, Buffer.concat([info, block]))]))).toThrow(/音轨|Tracks/);
+    const emptyStsz = Buffer.from(m4a());
+    const stszOffset = emptyStsz.indexOf('stsz');
+    emptyStsz.writeUInt32BE(0, stszOffset + 12);
+    expect(() => inspectAudio(emptyStsz)).toThrow(/采样表/);
   });
 
   it('拒绝伪装成 M4A 的纯元数据容器', () => {

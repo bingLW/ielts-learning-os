@@ -11,6 +11,7 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { createTestDb } from '@/lib/__tests__/helpers/testDb';
+import { createDiagnosticBaselineFixture } from '@/lib/__tests__/helpers/diagnosticBaseline';
 
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn(), revalidateTag: vi.fn() }));
 
@@ -24,6 +25,7 @@ const STAGE_ID = 'stage-nodouble';
 const MATERIAL_ID = 'material-nodouble';
 
 beforeAll(async () => {
+  await createDiagnosticBaselineFixture(prisma, { active: true });
   await prisma.stage.create({
     data: {
       id: STAGE_ID,

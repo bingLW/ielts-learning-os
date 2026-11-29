@@ -337,7 +337,10 @@ export async function generateExercises(
 
   return {
     ok: true,
-    exercises: verified.passed.map(({ source_quote: _sourceQuote, ...rest }) => rest),
+    exercises: verified.passed.map(({ source_quote, ...rest }) => {
+      void source_quote;
+      return rest;
+    }),
     droppedUnverifiable: verified.dropped,
     droppedDetail: verified.droppedDetail,
     nonce: wrapped.nonce,

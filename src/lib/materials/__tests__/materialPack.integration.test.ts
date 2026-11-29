@@ -14,6 +14,7 @@
 
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createTestDb } from '@/lib/__tests__/helpers/testDb';
+import { createDiagnosticBaselineFixture } from '@/lib/__tests__/helpers/diagnosticBaseline';
 
 process.env.AI_CREDENTIALS_SECRET ??= 'ielts-integration-test-secret';
 
@@ -168,6 +169,7 @@ async function ensureActiveStage(): Promise<void> {
 }
 
 beforeAll(async () => {
+  await createDiagnosticBaselineFixture(prisma, { active: true });
   // 提示词注册表必须先用**本测试的** prisma 实例填充（否则 pipeline 拿不到模板）
   await ensurePromptRegistry(prisma);
   await prisma.aIEngineSetting.create({ data: { id: 'default', externalAiEnabled: false } });

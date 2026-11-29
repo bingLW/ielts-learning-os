@@ -70,9 +70,9 @@ describe('基础版数值不可改', () => {
 
   it('每个模块的基础分钟数与 MODULE_META 一致', () => {
     const base = basePlanMinutes();
-    for (const module of MODULE_ORDER) {
-      expect(base[module], `${module} 基础分钟应与 MODULE_META 一致`).toBe(
-        MODULE_META[module].defaultMinutes,
+    for (const moduleId of MODULE_ORDER) {
+      expect(base[moduleId], `${moduleId} 基础分钟应与 MODULE_META 一致`).toBe(
+        MODULE_META[moduleId].defaultMinutes,
       );
     }
   });
@@ -241,12 +241,12 @@ describe('allocateExtra —— 单科增量上限', () => {
   it('S2：听说读 ≤20，其余 ≤15，且 Σ 不丢分钟', () => {
     const base = basePlanMinutes();
     const result = allocateExtra(60, base, [], 'S2_A2_B1');
-    for (const module of MODULE_ORDER) {
-      const increase = result[module] - base[module];
-      expect(increase, `${module} 增量 ${increase} 超过上限 ${CAPS_S2[module]}`).toBeLessThanOrEqual(
-        CAPS_S2[module],
+    for (const moduleId of MODULE_ORDER) {
+      const increase = result[moduleId] - base[moduleId];
+      expect(increase, `${moduleId} 增量 ${increase} 超过上限 ${CAPS_S2[moduleId]}`).toBeLessThanOrEqual(
+        CAPS_S2[moduleId],
       );
-      expect(increase, `${module} 增量不应为负`).toBeGreaterThanOrEqual(0);
+      expect(increase, `${moduleId} 增量不应为负`).toBeGreaterThanOrEqual(0);
     }
     expect(sumOf(result), 'Σ 必须等于 240 + 60').toBe(300);
   });
@@ -309,13 +309,13 @@ describe('allocateExtra —— 薄弱项优先与兜底', () => {
       'D9：只落地 240 + 容量总和 120 = 360 分钟；剩余 80 分钟不得硬塞给任何模块',
     ).toBe(360);
 
-    for (const module of MODULE_ORDER) {
-      const increase = result[module] - base[module];
+    for (const moduleId of MODULE_ORDER) {
+      const increase = result[moduleId] - base[moduleId];
       expect(
         increase,
-        `D9：${module} 增量 ${increase} 超过单科上限 ${capsS1[module]}`,
-      ).toBeLessThanOrEqual(capsS1[module]);
-      expect(increase, `D9：${module} 增量不应为负`).toBeGreaterThanOrEqual(0);
+        `D9：${moduleId} 增量 ${increase} 超过单科上限 ${capsS1[moduleId]}`,
+      ).toBeLessThanOrEqual(capsS1[moduleId]);
+      expect(increase, `D9：${moduleId} 增量不应为负`).toBeGreaterThanOrEqual(0);
     }
 
     expect(result.LISTENING - base.LISTENING, 'D9：听力最多 +20，不能被当成兜底垃圾桶').toBe(

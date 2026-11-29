@@ -7,29 +7,44 @@
  */
 
 import { createHash, randomBytes } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
-import { realpathSync } from 'node:fs';
+import {
+  chmodSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  realpathSync,
+  rmSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import path from 'node:path';
 import { AUDIO_ALLOWED_EXTENSIONS, STORAGE_DIR, UPLOAD_DIR } from './constants';
 
 /** 项目根目录（storage 所在）。 */
-function projectRoot(): string {
-  return process.cwd();
+export function storageRoot(): string {
+  const configured = process.env.IELTS_STORAGE_ROOT?.trim();
+  return path.resolve(configured || path.join(process.cwd(), STORAGE_DIR));
+}
+
+function ensureStorageRoot(): string {
+  const root = storageRoot();
+  if (!existsSync(root)) mkdirSync(root, { recursive: true, mode: 0o700 });
+  if (lstatSync(root).isSymbolicLink()) throw new Error('存储根目录包含符号链接');
+  const canonical = realpathSync(root);
+  if (!lstatSync(canonical).isDirectory()) throw new Error('存储根目录不是目录');
+  return canonical;
 }
 
 /** storage/uploads 的绝对路径。 */
 export function uploadsDir(): string {
-  return path.join(projectRoot(), UPLOAD_DIR);
+  return path.join(storageRoot(), 'uploads');
 }
 
 /** 确保存储目录存在，返回绝对路径；根目录及父目录都不得经 symlink 逃逸。 */
 export function ensureUploadsDir(): string {
-  const root = path.resolve(projectRoot());
-  if (realpathSync(root) !== root) throw new Error('项目根目录包含符号链接');
-  const storage = path.join(root, STORAGE_DIR);
-  if (existsSync(storage) && realpathSync(storage) !== storage) throw new Error('存储目录包含符号链接');
-  const dir = path.resolve(uploadsDir());
-  if (!existsSync(dir)) mkdirSync(dir, { recursive: true});
+  const dir = path.join(ensureStorageRoot(), 'uploads');
+  if (!existsSync(dir)) mkdirSync(dir, { recursive: true, mode: 0o700 });
+  if (lstatSync(dir).isSymbolicLink()) throw new Error('上传目录为符号链接');
   if (realpathSync(dir) !== dir) throw new Error('上传目录为符号链接');
   return dir;
 }
@@ -59,6 +74,7 @@ export interface StoredFile {
  * 同名冲突由 uniqueFileName 规避；音频和录音统一以 0600 私有权限落盘。
  */
 export function writeUploadedFile(buffer: Buffer, extension: string): StoredFile {
+  if (!isAllowedExtension(extension)) throw new Error('不支持的音频扩展名');
   const dir = ensureUploadsDir();
   const name = uniqueFileName(extension);
   const absolutePath = path.join(dir, name);
@@ -75,19 +91,97 @@ export function writeUploadedFile(buffer: Buffer, extension: string): StoredFile
   };
 }
 
-/** 由相对路径还原绝对路径（防穿越：解析后必须仍在 uploads 目录内）。 */
-export function resolveUploadPath(relativePath: string): string {
+/** 词法解析上传路径；不存在文件的 realpath 校验由调用方决定。 */
+function resolveUploadPathLexical(relativePath: string): string {
   if (!relativePath || path.isAbsolute(relativePath) || relativePath.includes('\0') || relativePath.includes('\\')) {
     throw new Error('非法文件路径');
   }
   const dir = ensureUploadsDir();
-  // 上传根目录自身也不能是逃逸到 storage/uploads 之外的 symlink。
-  if (realpathSync(dir) !== path.resolve(dir)) throw new Error('上传目录为符号链接');
+  if (path.posix.normalize(relativePath) !== relativePath) throw new Error('非法文件路径');
   const resolved = path.resolve(dir, relativePath);
   if (!resolved.startsWith(dir + path.sep)) throw new Error('非法文件路径');
+  return resolved;
+}
+
+/** 由相对路径还原绝对路径（防穿越：解析后必须仍在 uploads 目录内）。 */
+export function resolveUploadPath(relativePath: string): string {
+  const resolved = resolveUploadPathLexical(relativePath);
   // realpath 同时拒绝文件 symlink 和中间目录 symlink；必须与词法路径完全一致。
   if (realpathSync(resolved) !== resolved) throw new Error('文件路径包含符号链接');
   return resolved;
+}
+
+/** 将证据附件引用规范为 storage/uploads 相对路径；外部 HTTP(S) 链接原样保留。 */
+export function normalizeEvidenceFileUri(value: string): string {
+  const trimmed = value.trim();
+  if (/^https?:\/\//i.test(trimmed)) return trimmed;
+  if (!trimmed || trimmed.includes('\0') || trimmed.includes('\\') || /^[A-Za-z][A-Za-z0-9+.-]*:/.test(trimmed)) {
+    throw new Error('非法附件路径');
+  }
+  const uploads = path.resolve(uploadsDir());
+  let candidate = trimmed;
+  if (path.isAbsolute(candidate)) {
+    const resolved = path.resolve(candidate);
+    const relativePath = path.relative(uploads, resolved);
+    if (!relativePath || relativePath.startsWith('..') || path.isAbsolute(relativePath)) {
+      throw new Error('附件必须位于 storage/uploads 目录内');
+    }
+    candidate = relativePath;
+  } else if (candidate.startsWith(`${UPLOAD_DIR}/`)) {
+    candidate = candidate.slice(UPLOAD_DIR.length + 1);
+  } else if (candidate.startsWith('uploads/')) {
+    candidate = candidate.slice('uploads/'.length);
+  }
+  const normalized = candidate.split(path.sep).join('/');
+  const absolute = resolveUploadPath(normalized);
+  if (!lstatSync(absolute).isFile()) throw new Error('附件路径不是普通文件');
+  return `${UPLOAD_DIR}/${normalized}`;
+}
+
+/** 将本地上传文件的不同引用形式归一为物理文件名；外部引用返回 null。 */
+export function normalizeUploadReference(value: string | null | undefined, strict = false): string | null {
+  const trimmed = value?.trim();
+  if (strict && trimmed && (trimmed.includes('\0') || trimmed.includes('\\'))) throw new Error('非法文件路径');
+  if (!trimmed || trimmed.includes('\0') || trimmed.includes('\\')
+    || /^https?:\/\//i.test(trimmed) || /^[A-Za-z][A-Za-z0-9+.-]*:/.test(trimmed)) {
+    return null;
+  }
+  try {
+    const uploads = path.resolve(uploadsDir());
+    const canonicalUploads = existsSync(uploads) ? realpathSync(uploads) : uploads;
+    let candidate = trimmed;
+    if (path.isAbsolute(candidate)) {
+      const absolute = path.resolve(candidate);
+      const relativeToCanonical = path.relative(canonicalUploads, absolute);
+      candidate = relativeToCanonical && relativeToCanonical !== '..' && !relativeToCanonical.startsWith(`..${path.sep}`)
+        && !path.isAbsolute(relativeToCanonical)
+        ? relativeToCanonical
+        : path.relative(uploads, absolute);
+      if (!candidate || candidate.startsWith('..') || path.isAbsolute(candidate)) {
+        if (strict) throw new Error('非法文件路径');
+        return null;
+      }
+    } else if (candidate.startsWith(`${UPLOAD_DIR}/`)) {
+      candidate = candidate.slice(UPLOAD_DIR.length + 1);
+    } else if (candidate.startsWith('uploads/')) {
+      candidate = candidate.slice('uploads/'.length);
+    }
+    candidate = path.posix.normalize(candidate);
+    if (!candidate || candidate === '.' || candidate === '..' || candidate.startsWith('../') || path.isAbsolute(candidate)) {
+      if (strict) throw new Error('非法文件路径');
+      return null;
+    }
+    const resolved = resolveUploadPathLexical(candidate);
+    const canonicalCandidate = path.resolve(canonicalUploads, candidate);
+    if (existsSync(resolved) && realpathSync(resolved) !== canonicalCandidate) {
+      if (strict) throw new Error('文件路径包含符号链接');
+      return null;
+    }
+    return candidate;
+  } catch (error) {
+    if (strict) throw error;
+    return null;
+  }
 }
 
 /** 校验文件扩展名是否在允许集合内。 */
@@ -111,13 +205,18 @@ export function extensionFromMime(mimeType: string | null | undefined): string {
   return (mimeType && map[mimeType]) || 'bin';
 }
 
-/** 删除本地文件（不存在则静默跳过）。 */
+/** 删除本地文件：不存在视为成功，路径不安全或真实删除失败必须抛错。 */
 export function deleteUploadedFile(relativePath: string): void {
-  const { unlinkSync } = require('node:fs') as typeof import('node:fs');
+  const resolved = resolveUploadPathLexical(relativePath);
   try {
-    unlinkSync(resolveUploadPath(relativePath));
-  } catch {
-    // 文件已不存在或不可删，忽略
+    const stat = lstatSync(resolved);
+    if (stat.isSymbolicLink() || realpathSync(resolved) !== resolved) {
+      throw new Error('文件路径包含符号链接');
+    }
+    unlinkSync(resolved);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
+    throw error;
   }
 }
 
@@ -139,10 +238,12 @@ export function materialsDir(): string {
   return path.join(uploadsDir(), 'materials');
 }
 
-/** 确保材料目录存在，返回绝对路径。 */
+/** 确保材料目录存在，返回 canonical 绝对路径，并拒绝 symlink 逃逸。 */
 export function ensureMaterialsDir(): string {
-  const dir = materialsDir();
-  if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
+  const dir = path.join(ensureUploadsDir(), 'materials');
+  if (!existsSync(dir)) mkdirSync(dir, { recursive: true, mode: 0o700 });
+  if (lstatSync(dir).isSymbolicLink()) throw new Error('材料目录为符号链接');
+  if (realpathSync(dir) !== dir) throw new Error('材料目录为符号链接');
   return dir;
 }
 
@@ -154,12 +255,22 @@ function assertSafeMaterialId(materialId: string): string {
   return materialId;
 }
 
-/** 统一扩展名形态：去点、小写、只留字母数字。 */
+/** 材料目录在 uploads 根下的唯一合法相对路径。 */
+export function materialRelativePath(materialId: string): string {
+  return path.posix.join('materials', assertSafeMaterialId(materialId));
+}
+
+function ensureMaterialDir(materialId: string): string {
+  const dir = path.join(ensureMaterialsDir(), assertSafeMaterialId(materialId));
+  if (!existsSync(dir)) mkdirSync(dir, { recursive: true, mode: 0o700 });
+  if (lstatSync(dir).isSymbolicLink()) throw new Error('材料目录为符号链接');
+  if (realpathSync(dir) !== dir) throw new Error('材料目录为符号链接');
+  return dir;
+}
+
+/** 统一扩展名形态：去点、小写；非字母数字字符一律拒绝，不做静默改写。 */
 export function normalizeMaterialExtension(extension: string): string {
-  return extension
-    .replace(/^\./, '')
-    .replace(/[^A-Za-z0-9]/g, '')
-    .toLowerCase();
+  return extension.replace(/^\./, '').toLowerCase();
 }
 
 /** 从文件名取扩展名（无扩展名返回空串；非落盘安全边界，仅用于选择解析器）。 */
@@ -198,9 +309,9 @@ export function writeOriginalMaterialFile(
   extension: string,
 ): StoredMaterialFile {
   const safeId = assertSafeMaterialId(materialId);
-  const ext = normalizeMaterialExtension(extension) || 'bin';
-  const dir = path.join(ensureMaterialsDir(), safeId);
-  if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
+  const ext = normalizeMaterialExtension(extension);
+  if (!isAllowedMaterialExtension(ext)) throw new Error('不支持的材料扩展名');
+  const dir = ensureMaterialDir(safeId);
   const absolutePath = path.join(dir, `original.${ext}`);
   writeFileSync(absolutePath, buffer, { flag: 'wx' });
   try {
@@ -209,7 +320,7 @@ export function writeOriginalMaterialFile(
     // 某些文件系统（容器挂载）不支持改权限：不影响正确性，只是少一层保护
   }
   return {
-    relativePath: path.posix.join('materials', safeId, `original.${ext}`),
+    relativePath: path.posix.join(materialRelativePath(safeId), `original.${ext}`),
     absolutePath,
     sizeBytes: buffer.byteLength,
     sha256: sha256Hex(buffer),
@@ -230,29 +341,82 @@ export function writeDerivedMaterialFile(
   fileName: string,
 ): StoredMaterialFile {
   const safeId = assertSafeMaterialId(materialId);
-  const safeName = fileName.replace(/[^A-Za-z0-9._-]/g, '').replace(/^\.+/, '');
-  if (!safeName) throw new Error('非法派生文件名');
-  const dir = path.join(ensureMaterialsDir(), safeId);
-  if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(fileName)) throw new Error('非法派生文件名');
+  const safeName = fileName;
+  const dir = ensureMaterialDir(safeId);
   const absolutePath = path.join(dir, safeName);
+  if (existsSync(absolutePath)) {
+    const existing = lstatSync(absolutePath);
+    if (existing.isSymbolicLink() || realpathSync(absolutePath) !== absolutePath) {
+      throw new Error('文件路径包含符号链接');
+    }
+  }
   writeFileSync(absolutePath, buffer, { flag: 'w' });
   return {
-    relativePath: path.posix.join('materials', safeId, safeName),
+    relativePath: path.posix.join(materialRelativePath(safeId), safeName),
     absolutePath,
     sizeBytes: buffer.byteLength,
     sha256: sha256Hex(buffer),
   };
 }
 
-/** 删除某材料的整个目录（含派生文件）；目录不存在则静默跳过。 */
+/** 删除某材料的整个目录：不存在视为成功，路径不安全或真实删除失败必须抛错。 */
 export function deleteMaterialDir(materialId: string): void {
   const safeId = assertSafeMaterialId(materialId);
-  const dir = path.join(materialsDir(), safeId);
+  const dir = path.join(ensureMaterialsDir(), safeId);
   try {
+    const stat = lstatSync(dir);
+    if (stat.isSymbolicLink() || realpathSync(dir) !== dir) {
+      throw new Error('材料目录为符号链接');
+    }
     rmSync(dir, { recursive: true, force: true });
-  } catch {
-    // 目录已不存在或不可删：由调用方决定是否告警
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
+    throw error;
   }
+}
+
+/** 兼容清理队列中的历史错误文本，避免旧记录把绝对路径带到 UI。 */
+export function redactStoragePaths(message: string): string {
+  return message.replace(/(?:[A-Za-z]:[\\/]|\/)[^\s"'（）]+/g, '[storage-path]');
+}
+
+/** 面向队列/UI 的存储错误：保留可操作原因，但绝不泄露绝对路径。 */
+export function storageErrorMessage(error: unknown): string {
+  if (error instanceof Error && [
+    '非法文件路径',
+    '文件路径包含符号链接',
+    '材料目录为符号链接',
+    '上传目录为符号链接',
+    '存储根目录包含符号链接',
+    '存储根目录不是目录',
+    '不支持的材料扩展名',
+    '重试记录的相对路径与材料 ID 不一致',
+    '材料记录仍存在，已停止文件删除重试',
+    '诊断音频重试路径不是合法的上传文件',
+    '诊断音频仍被资产记录引用，已停止文件删除重试',
+    '未知的文件删除重试类型',
+  ].includes(error.message)) {
+    return error.message;
+  }
+  const code = (error as NodeJS.ErrnoException | null)?.code;
+  switch (code) {
+    case 'EACCES':
+    case 'EPERM':
+      return '存储目录权限不足，文件删除失败';
+    case 'EBUSY':
+      return '文件仍被占用，文件删除失败';
+    case 'ENOTEMPTY':
+    case 'EEXIST':
+      return '材料目录仍包含文件，文件删除失败';
+    default:
+      return code ? `文件删除失败（${code}）` : '文件删除失败';
+  }
+}
+
+/** 日志只记录稳定错误码，不记录用户路径或文件内容。 */
+export function storageErrorCode(error: unknown): string {
+  return (error as NodeJS.ErrnoException | null)?.code ?? 'UNKNOWN';
 }
 
 export { STORAGE_DIR, UPLOAD_DIR };

@@ -10,6 +10,8 @@ import { getEffectiveBudget } from '@/lib/queries/budget';
 import { nextPlanVersion } from '@/lib/queries/planning';
 import { loadPlanInventory, reservedMinutesForTask } from '@/lib/services/planInventory';
 import { effectiveActualMinutesByTask } from '@/lib/services/carryoverApply';
+import { assertDiagnosticGate } from '@/lib/services/diagnosticGate';
+import { closeRunningSessionInTransaction } from '@/lib/services/timerService';
 import { fail, ok } from '@/lib/result';
 import type {
   ActionResult,
@@ -82,6 +84,18 @@ export function validateBatchBudget(
   return ok({ violations: check.violations });
 }
 
+export class DiagnosticGateError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'DiagnosticGateError';
+  }
+}
+
+async function requireDiagnosticGate(tx: Prisma.TransactionClient): Promise<void> {
+  const gate = await assertDiagnosticGate(tx);
+  if (!gate.ok) throw new DiagnosticGateError(gate.error);
+}
+
 export async function appendTaskFromCandidateInTransaction(
   tx: Prisma.TransactionClient,
   input: AppendTaskFromCandidateInput,
@@ -120,7 +134,7 @@ export async function appendTaskFromCandidateInTransaction(
     if (hit) {
       const existingTask = await tx.planTask.findFirst({
         where: { planDate: input.planDate, planVersion: hit.version },
-        orderBy: { sortOrder: 'asc' },
+        orderBy: [{ sortOrder: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }],
         select: { id: true, plannedMinutes: true, splittable: true },
       });
       if (existingTask) {
@@ -137,6 +151,7 @@ export async function appendTaskFromCandidateInTransaction(
     }
   }
 
+  await requireDiagnosticGate(tx);
   const existingMinutes = await reservedMinutesOnDate(input.planDate, tx);
   const budget = await getEffectiveBudget(input.planDate, tx);
   if (!input.budgetPrevalidated) {
@@ -225,6 +240,7 @@ export async function appendTaskBatchInTransaction(
   inputs: readonly AppendTaskFromCandidateInput[],
   options: { primaryPlanDate?: string; budgetPrevalidated?: boolean } = {},
 ): Promise<{ taskIds: string[]; versions: { planDate: string; version: number; id: string }[] }> {
+  await requireDiagnosticGate(tx);
   if (inputs.length === 0) return { taskIds: [], versions: [] };
   const taskIds: string[] = [];
   const versions: { planDate: string; version: number; id: string }[] = [];
@@ -291,7 +307,7 @@ export async function appendTaskBatchInTransaction(
     const activeTasks = await tx.planTask.findMany({
       where: { planDate, status: { notIn: ['CANCELLED', 'DEFERRED'] } },
       select: { id: true },
-      orderBy: { sortOrder: 'asc' },
+      orderBy: [{ sortOrder: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }],
     });
     const plannedMinutesAfter = existingMinutes + addedMinutes;
     const header = await tx.planVersion.create({
@@ -319,6 +335,219 @@ export async function appendTaskBatchInTransaction(
     versions.push({ planDate, version, id: header.id });
   }
   return { taskIds, versions };
+}
+
+export class PlanMaintenanceError extends Error {
+  constructor(public readonly code: 'NOT_FOUND' | 'PRECONDITION' | 'CONFLICT', message: string) {
+    super(message);
+    this.name = 'PlanMaintenanceError';
+  }
+}
+
+async function activeTaskSnapshot(tx: Prisma.TransactionClient, planDate: string, totalMinutes: number) {
+  const tasks = await tx.planTask.findMany({
+    where: { planDate, status: { notIn: ['CANCELLED', 'DEFERRED'] } },
+    select: { id: true },
+    orderBy: [{ sortOrder: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }],
+  });
+  return JSON.stringify({ taskIds: tasks.map((task) => task.id), taskCount: tasks.length, totalMinutes, layer: 'DAY' });
+}
+
+export async function movePlanTaskInTransaction(
+  tx: Prisma.TransactionClient,
+  input: { taskId: string; targetDate: string; maxMoveCount: number; timeZone: string },
+): Promise<{ movedToDate: string; movedCount: number }> {
+  await requireDiagnosticGate(tx);
+  const task = await tx.planTask.findUnique({ where: { id: input.taskId } });
+  if (!task) throw new PlanMaintenanceError('NOT_FOUND', '任务不存在或已被删除');
+  if (task.movedCount > 0 && task.movedToDate === input.targetDate) {
+    const replayed = await tx.planVersion.findUnique({
+      where: { idempotencyKey: `move:${task.id}:${task.movedCount}` }, select: { version: true },
+    });
+    if (replayed) return { movedToDate: input.targetDate, movedCount: task.movedCount };
+  }
+  if (task.planDate === input.targetDate) throw new PlanMaintenanceError('PRECONDITION', '目标日期与当前日期相同');
+  if (task.movedCount >= input.maxMoveCount) {
+    throw new PlanMaintenanceError('PRECONDITION', `该任务已顺延 ${task.movedCount} 次，超过上限；建议下调该模块的计划时长`);
+  }
+  const movedCount = task.movedCount + 1;
+  const idempotencyKey = `move:${task.id}:${movedCount}`;
+  const repeated = await tx.planVersion.findUnique({
+    where: { idempotencyKey }, select: { version: true },
+  });
+  if (repeated) {
+    if (task.movedCount !== movedCount || task.movedToDate !== input.targetDate) {
+      throw new PlanMaintenanceError('CONFLICT', '顺延记录与任务状态不一致，请刷新后重试');
+    }
+    return { movedToDate: input.targetDate, movedCount };
+  }
+
+  if (task.timerStatus === 'RUNNING') {
+    const closed = await closeRunningSessionInTransaction(
+      tx, task.id, task.timerVersion, 'MOVED', input.timeZone,
+    );
+    if (!closed.ok) throw new PlanMaintenanceError(closed.code, closed.error);
+  }
+  const current = await tx.planTask.findUniqueOrThrow({ where: { id: task.id } });
+  const actualByTask = await effectiveActualMinutesByTask([current], tx);
+  const actualMinutes = actualByTask.get(current.id) ?? 0;
+  const active = !['CANCELLED', 'DEFERRED'].includes(current.status);
+  const oldReserved = active ? reservedMinutesForTask(current, actualMinutes) : 0;
+  const newReserved = reservedMinutesForTask({ ...current, status: 'TODO' }, actualMinutes);
+  const [sourceInventory, targetInventory, targetBudget, maxSort] = await Promise.all([
+    loadPlanInventory(current.planDate, current.planDate, tx),
+    loadPlanInventory(input.targetDate, input.targetDate, tx),
+    getEffectiveBudget(input.targetDate, tx),
+    tx.planTask.aggregate({ where: { planDate: input.targetDate }, _max: { sortOrder: true } }),
+  ]);
+  const sourceMinutes = (sourceInventory.reservedMinutesByDate.get(current.planDate) ?? 0) - oldReserved;
+  const targetMinutes = (targetInventory.reservedMinutesByDate.get(input.targetDate) ?? 0) + newReserved;
+  const check = validateProposalAgainstBudget(
+    [{ date: input.targetDate, minutes: targetMinutes }],
+    [{ date: input.targetDate, minutes: targetBudget.minutes, isRestDay: targetBudget.isRestDay }],
+  );
+  if (!check.ok) throw new BudgetGateError(describeBudgetViolations(check.violations));
+
+  const sourceBefore = await activeTaskSnapshot(
+    tx,
+    current.planDate,
+    sourceInventory.reservedMinutesByDate.get(current.planDate) ?? 0,
+  );
+  const targetBefore = await activeTaskSnapshot(
+    tx,
+    input.targetDate,
+    targetInventory.reservedMinutesByDate.get(input.targetDate) ?? 0,
+  );
+  const [sourceVersion, targetVersion] = await Promise.all([
+    nextPlanVersion(current.planDate, tx),
+    nextPlanVersion(input.targetDate, tx),
+  ]);
+  const now = new Date();
+  await tx.planTask.update({
+    where: { id: current.id },
+    data: {
+      planDate: input.targetDate,
+      movedFromDate: current.planDate,
+      movedToDate: input.targetDate,
+      movedCount,
+      sortOrder: (maxSort._max.sortOrder ?? -1) + 1,
+      status: 'TODO',
+      statusChangedAt: now,
+      planVersion: targetVersion,
+    },
+  });
+  const sourceNet = await tx.studySessionDaySplit.aggregate({
+    where: { date: current.planDate }, _sum: { minutes: true },
+  });
+  const targetNet = await tx.studySessionDaySplit.aggregate({
+    where: { date: input.targetDate }, _sum: { minutes: true },
+  });
+  const sourceBudget = await getEffectiveBudget(current.planDate, tx);
+  await tx.planVersion.create({
+    data: {
+      planDate: current.planDate, version: sourceVersion, changeSource: 'MANUAL_ADJUST',
+      reason: `任务顺延至 ${input.targetDate}`, budgetMinutes: sourceBudget.minutes,
+      actualMinutesAtChange: sourceNet._sum.minutes ?? 0,
+      beforeSnapshot: sourceBefore,
+      afterSnapshot: await activeTaskSnapshot(tx, current.planDate, sourceMinutes),
+      idempotencyKey: `${idempotencyKey}:source`,
+    },
+  });
+  await tx.planVersion.create({
+    data: {
+      planDate: input.targetDate, version: targetVersion, changeSource: 'MANUAL_ADJUST',
+      reason: `接收从 ${current.planDate} 顺延的任务`, budgetMinutes: targetBudget.minutes,
+      actualMinutesAtChange: targetNet._sum.minutes ?? 0,
+      beforeSnapshot: targetBefore,
+      afterSnapshot: await activeTaskSnapshot(tx, input.targetDate, targetMinutes),
+      idempotencyKey,
+    },
+  });
+  return { movedToDate: input.targetDate, movedCount };
+}
+
+export async function reorderPlanTasksInTransaction(
+  tx: Prisma.TransactionClient,
+  input: { planDate: string; orderedIds: string[] },
+): Promise<void> {
+  await requireDiagnosticGate(tx);
+  if (new Set(input.orderedIds).size !== input.orderedIds.length) {
+    throw new PlanMaintenanceError('PRECONDITION', '顺序列表包含重复任务，请刷新后重试');
+  }
+  const tasks = await tx.planTask.findMany({
+    where: { planDate: input.planDate },
+    select: { id: true },
+    orderBy: [{ sortOrder: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }],
+  });
+  if (tasks.length !== input.orderedIds.length
+    || tasks.some((task) => !input.orderedIds.includes(task.id))) {
+    throw new PlanMaintenanceError('PRECONDITION', '顺序列表与当日任务不匹配，请刷新后重试');
+  }
+  const currentIds = tasks.map((task) => task.id);
+  if (currentIds.every((id, index) => id === input.orderedIds[index])) return;
+  const version = await nextPlanVersion(input.planDate, tx);
+  const idempotencyKey = `reorder:${input.planDate}:${version}:${currentIds.join(',')}:${input.orderedIds.join(',')}`;
+  const [budget, net, inventory] = await Promise.all([
+    getEffectiveBudget(input.planDate, tx),
+    tx.studySessionDaySplit.aggregate({ where: { date: input.planDate }, _sum: { minutes: true } }),
+    loadPlanInventory(input.planDate, input.planDate, tx),
+  ]);
+  const totalMinutes = inventory.reservedMinutesByDate.get(input.planDate) ?? 0;
+  const beforeSnapshot = await activeTaskSnapshot(tx, input.planDate, totalMinutes);
+  for (const [index, id] of input.orderedIds.entries()) {
+    await tx.planTask.update({ where: { id }, data: { sortOrder: index, planVersion: version } });
+  }
+  await tx.planVersion.create({
+    data: {
+      planDate: input.planDate, version, changeSource: 'MANUAL_ADJUST', reason: '手工调整任务顺序',
+      budgetMinutes: budget.minutes, actualMinutesAtChange: net._sum.minutes ?? 0,
+      beforeSnapshot,
+      afterSnapshot: await activeTaskSnapshot(tx, input.planDate, totalMinutes),
+      idempotencyKey,
+    },
+  });
+}
+
+export async function deletePlanTaskInTransaction(
+  tx: Prisma.TransactionClient,
+  taskId: string,
+): Promise<void> {
+  await requireDiagnosticGate(tx);
+  const repeated = await tx.planVersion.findUnique({
+    where: { idempotencyKey: `delete:${taskId}` }, select: { id: true },
+  });
+  if (repeated) return;
+  const task = await tx.planTask.findUnique({
+    where: { id: taskId },
+    select: { id: true, planDate: true, timerStatus: true, _count: { select: { sessions: true } } },
+  });
+  if (!task) throw new PlanMaintenanceError('NOT_FOUND', '任务不存在或已被删除');
+  if (task._count.sessions > 0 || task.timerStatus !== 'IDLE') {
+    throw new PlanMaintenanceError('PRECONDITION', '该任务已有计时记录，不能删除；请改为标记未完成');
+  }
+  const version = await nextPlanVersion(task.planDate, tx);
+  const [budget, inventory, net] = await Promise.all([
+    getEffectiveBudget(task.planDate, tx),
+    loadPlanInventory(task.planDate, task.planDate, tx),
+    tx.studySessionDaySplit.aggregate({ where: { date: task.planDate }, _sum: { minutes: true } }),
+  ]);
+  const existingMinutes = inventory.reservedMinutesByDate.get(task.planDate) ?? 0;
+  const beforeSnapshot = await activeTaskSnapshot(tx, task.planDate, existingMinutes);
+  await tx.planTask.delete({ where: { id: task.id } });
+  const remainingInventory = await loadPlanInventory(task.planDate, task.planDate, tx);
+  await tx.planVersion.create({
+    data: {
+      planDate: task.planDate, version, changeSource: 'MANUAL_ADJUST', reason: '手工删除未开始任务',
+      budgetMinutes: budget.minutes, actualMinutesAtChange: net._sum.minutes ?? 0,
+      beforeSnapshot,
+      afterSnapshot: await activeTaskSnapshot(
+        tx,
+        task.planDate,
+        remainingInventory.reservedMinutesByDate.get(task.planDate) ?? 0,
+      ),
+      idempotencyKey: `delete:${task.id}`,
+    },
+  });
 }
 
 export interface UpdatePlanTaskInput {
@@ -351,6 +580,7 @@ export async function updatePlanTask(
 
       let version = task.planVersion;
       if (minutesChanged) {
+        await requireDiagnosticGate(tx);
         const existingMinutes = await reservedMinutesOnDate(task.planDate, tx);
         const actualByTask = await effectiveActualMinutesByTask([task], tx);
         const actualMinutes = actualByTask.get(task.id) ?? 0;
@@ -375,7 +605,7 @@ export async function updatePlanTask(
         const activeTasks = await tx.planTask.findMany({
           where: { planDate: task.planDate, status: { notIn: ['CANCELLED', 'DEFERRED'] } },
           select: { id: true },
-          orderBy: { sortOrder: 'asc' },
+          orderBy: [{ sortOrder: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }],
         });
         const netAgg = await tx.studySessionDaySplit.aggregate({
           where: { date: task.planDate },
@@ -406,6 +636,7 @@ export async function updatePlanTask(
     if (result.notFound) return fail('NOT_FOUND', '任务不存在或已被删除');
     return ok({ taskId: result.taskId, planVersion: result.planVersion });
   } catch (error) {
+    if (error instanceof DiagnosticGateError) return fail('PRECONDITION', error.message);
     if (error instanceof BudgetGateError) return fail('PRECONDITION', error.message);
     if (isUniqueConstraintError(error)) return fail('CONFLICT', '计划写入发生并发冲突，请刷新后重试');
     throw error;
@@ -415,13 +646,13 @@ export async function updatePlanTask(
 export async function appendTaskFromCandidate(
   input: AppendTaskFromCandidateInput,
 ): Promise<ActionResult<AppendTaskFromCandidateResult>> {
-  const minChunkMinutes = input.minChunkMinutes ?? MIN_TASK_MINUTES;
   try {
     const result = await prisma.$transaction((tx) =>
       appendTaskFromCandidateInTransaction(tx, input),
     );
     return ok(result);
   } catch (error) {
+    if (error instanceof DiagnosticGateError) return fail('PRECONDITION', error.message);
     if (error instanceof BudgetGateError) return fail('PRECONDITION', error.message);
     if (isUniqueConstraintError(error)) {
       console.error('计划写入唯一约束冲突', { code: 'P2002' });
@@ -433,7 +664,7 @@ export async function appendTaskFromCandidate(
         if (hit) {
           const existingTask = await prisma.planTask.findFirst({
             where: { planDate: input.planDate, planVersion: hit.version },
-            orderBy: { sortOrder: 'asc' },
+            orderBy: [{ sortOrder: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }],
             select: { id: true, plannedMinutes: true, splittable: true },
           });
           if (existingTask) {
@@ -465,4 +696,9 @@ export class BudgetGateError extends Error {
 function isUniqueConstraintError(error: unknown): boolean {
   return typeof error === 'object' && error !== null && 'code' in error
     && (error as { code?: unknown }).code === 'P2002';
+}
+
+export function isPlanMaintenanceConflictError(error: unknown): boolean {
+  return typeof error === 'object' && error !== null && 'code' in error
+    && ['P2002', 'P2028'].includes((error as { code?: unknown }).code as string);
 }

@@ -168,6 +168,7 @@ export function builderContext(overrides: Partial<BuilderContextDto> = {}): Buil
     horizonDays: 7,
     layer: 'WEEK',
     diagnosisReady: true,
+    stageActivation: null,
     disabledLayers: [],
     layers: [
       {

@@ -105,7 +105,6 @@ describe('纯 ASCII 输入输出逐字不变（保护库里已有词条键）', 
 
   it('ASCII 输入里不含任何非 ASCII 字符时，输出也全是 ASCII', () => {
     for (const [input] of ASCII_CASES) {
-      // eslint-disable-next-line no-control-regex
       expect(/^[\x00-\x7F]*$/.test(normalizeLemma(input)), input).toBe(true);
     }
   });

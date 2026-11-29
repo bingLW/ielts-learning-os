@@ -1,4 +1,6 @@
+import type { Prisma } from '@prisma/client';
 import { toBusinessDate } from '@/lib/date';
+import { assertDiagnosticGate } from '@/lib/services/diagnosticGate';
 import {
   buildDiagnosticProposalCandidates,
   diagnosticProposalFingerprint,
@@ -7,6 +9,8 @@ import type { TaskCandidateDraft } from '@/lib/domain/taskCandidate';
 import { prisma } from '@/lib/prisma';
 import { fail, ok } from '@/lib/result';
 import type { ActionResult } from '@/lib/types';
+
+type ProposalReader = typeof prisma | Prisma.TransactionClient;
 
 export interface DiagnosticProposalSource {
   id: string;
@@ -21,10 +25,12 @@ export async function loadDiagnosticProposal(input: {
   asOfDate: string;
   timeZone: string;
   minTaskMinutes: number;
+  db?: Prisma.TransactionClient;
 }): Promise<ActionResult<DiagnosticProposalSource>> {
   if (input.asOfDate.length === 0) return fail('VALIDATION', '诊断草案预览缺少业务基准日');
+  const db: ProposalReader = input.db ?? prisma;
 
-  const proposal = await prisma.planProposal.findUnique({
+  const proposal = await db.planProposal.findUnique({
     where: { id: input.proposalId },
     select: {
       id: true,
@@ -49,6 +55,9 @@ export async function loadDiagnosticProposal(input: {
       `诊断草案生成于 ${generatedBusinessDate}，与当前业务基准日 ${input.asOfDate} 不一致；草案已过期，请重新生成诊断计划`,
     );
   }
+
+  const gate = await assertDiagnosticGate(db, proposal.reportId);
+  if (!gate.ok) return fail(gate.code, gate.error);
 
   const fingerprint = diagnosticProposalFingerprint({
     id: proposal.id,

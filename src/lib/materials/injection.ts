@@ -26,7 +26,6 @@ export const MARKER_REMOVED_PLACEHOLDER = '[marker-removed]';
 
 /** 分隔符开始/结束（模板见 §6.3）。 */
 const OPEN_TAG = '<<<MATERIAL_DATA';
-const CLOSE_TAG = '<<<END_MATERIAL_DATA';
 
 /**
  * 分隔符同形文本的匹配：大小写不敏感 + 允许 `<<<` 后有空白（ADR-04「大小写与空白归一后匹配」）。

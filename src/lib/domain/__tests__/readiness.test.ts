@@ -9,6 +9,7 @@ import {
   type RetestOutcome,
   type SkillCoverage,
 } from '@/lib/domain/readiness';
+import { deriveGapDirection, type SkillGapDraft } from '@/lib/domain/skillGap';
 
 const SKILLS = ['LISTENING', 'READING', 'SPEAKING', 'WRITING'] as const;
 const snapshot: ReadinessSnapshot = {
@@ -43,7 +44,10 @@ function readyInput(): ReadinessInput {
     stageId: 'stage-1', stageStart: '2026-01-01', asOfDate: '2026-11-25',
     officialGaps: [], officialUncertainties: [],
     evidenceBySkill: Object.fromEntries(SKILLS.map((skill) => [skill, dist()])),
-    retestOutcomes: [retest('DELAYED'), retest('APPLIED')],
+    retestOutcomes: SKILLS.flatMap((skill) => [
+      retest('DELAYED', { id: `r-delayed-${skill}`, skill }),
+      retest('APPLIED', { id: `r-applied-${skill}`, skill }),
+    ]),
     distinctSources: SKILLS.map((skill) => ({ skill, sourceRefs: ['src-a', 'src-b'] })),
     coverageBySkill: Object.fromEntries(SKILLS.map((skill) => [skill, { ...coverage(), skill }])),
     readErrors: [],
@@ -56,11 +60,11 @@ function dimension(result: ReturnType<typeof computeReadiness>, code: string) {
 describe('T09 computeReadiness（AC-03 / AC-14）', () => {
   it('① ReadinessInput 类型上无法传入 daysCompleted/completionRate/aiScore', () => {
     const base = readyInput();
-    // @ts-expect-error
+    // @ts-expect-error -- ReadinessInput 刻意不接收 daysCompleted，防止绕过原始证据重算。
     computeReadiness({ ...base, daysCompleted: 90 });
-    // @ts-expect-error
+    // @ts-expect-error -- ReadinessInput 刻意不接收 completionRate，完成率必须由服务端证据派生。
     computeReadiness({ ...base, completionRate: 0.8 });
-    // @ts-expect-error
+    // @ts-expect-error -- ReadinessInput 刻意不接收 aiScore，AI 评分不能替代 readiness 证据链。
     computeReadiness({ ...base, aiScore: 9.0 });
     expect(base.stageId).toBe('stage-1');
   });
@@ -100,10 +104,9 @@ describe('T09 computeReadiness（AC-03 / AC-14）', () => {
   it('⑤ D4/D5 已观察未达标 → NEED_TARGETED_PRACTICE', () => {
     for (const type of ['DELAYED', 'TRANSFER'] as const) {
       const input = readyInput();
-      input.retestOutcomes = [retest('DELAYED'), retest('APPLIED'), retest('TRANSFER')]
-        .map((row) => type === 'DELAYED'
-          ? row.retestType === 'DELAYED' ? { ...row, score: 0 } : row
-          : row.retestType === 'APPLIED' || row.retestType === 'TRANSFER' ? { ...row, score: 0 } : row);
+      input.retestOutcomes = input.retestOutcomes.map((row) => type === 'DELAYED'
+        ? row.retestType === 'DELAYED' ? { ...row, score: 0 } : row
+        : row.retestType === 'APPLIED' ? { ...row, score: 0 } : row);
       expect(computeReadiness(input).outcome).toBe('NEED_TARGETED_PRACTICE');
     }
   });
@@ -134,18 +137,22 @@ describe('T09 computeReadiness（AC-03 / AC-14）', () => {
     expect(dimension(computeReadiness(input), 'D1_EVIDENCE_COVERAGE')?.status).toBe('INSUFFICIENT');
   });
 
-  it('D2 来源不足/方向未知/方向冲突分别为 INSUFFICIENT/INSUFFICIENT/FAIL', () => {
+  it('D2 来源不足/方向未知/方向冲突分别为 INSUFFICIENT/INSUFFICIENT/NEEDS_REVIEW', () => {
     const input = readyInput();
     input.distinctSources[0]!.sourceRefs = ['same-ai-same-answer'];
     expect(dimension(computeReadiness(input), 'D2_CROSS_SOURCE_CONSISTENCY')?.status).toBe('INSUFFICIENT');
     input.distinctSources = readyInput().distinctSources;
-    input.officialGaps = [{ ...gapDraft('LISTENING'), coverageRatio: null }];
+    input.officialGaps = [gapDraft('LISTENING', { coverageRatio: null })];
     expect(dimension(computeReadiness(input), 'D2_CROSS_SOURCE_CONSISTENCY')?.status).toBe('INSUFFICIENT');
-    input.officialGaps = [{ ...gapDraft('LISTENING'), coverageRatio: 0.9 }, { ...gapDraft('LISTENING'), coverageRatio: 0.3 }];
-    expect(dimension(computeReadiness(input), 'D2_CROSS_SOURCE_CONSISTENCY')?.status).toBe('FAIL');
+    input.officialGaps = [
+      gapDraft('LISTENING', { coverageRatio: 0.9 }),
+      gapDraft('LISTENING', { coverageRatio: 0.3 }),
+    ];
+    expect(dimension(computeReadiness(input), 'D2_CROSS_SOURCE_CONSISTENCY')?.status).toBe('NEEDS_REVIEW');
+    expect(computeReadiness(input).outcome).toBe('NEEDS_REVIEW');
   });
 
-  it('D2 来源观察未知为 INSUFFICIENT，不同来源方向冲突为 FAIL', () => {
+  it('D2 来源观察未知为 INSUFFICIENT，不同来源方向冲突为 NEEDS_REVIEW', () => {
     const input = readyInput();
     input.distinctSources[0]!.observations = [
       { sourceRef: 'src-a', direction: 'UNKNOWN', evidenceRefs: ['ev-a'] },
@@ -153,7 +160,7 @@ describe('T09 computeReadiness（AC-03 / AC-14）', () => {
     ];
     expect(dimension(computeReadiness(input), 'D2_CROSS_SOURCE_CONSISTENCY')?.status).toBe('INSUFFICIENT');
     input.distinctSources[0]!.observations[0]!.direction = 'BELOW';
-    expect(dimension(computeReadiness(input), 'D2_CROSS_SOURCE_CONSISTENCY')?.status).toBe('FAIL');
+    expect(dimension(computeReadiness(input), 'D2_CROSS_SOURCE_CONSISTENCY')?.status).toBe('NEEDS_REVIEW');
   });
 
   it('D3 有辅助/无证据/低于阈值分别为 INSUFFICIENT/FAIL', () => {
@@ -179,16 +186,44 @@ describe('T09 computeReadiness（AC-03 / AC-14）', () => {
     expect(dimension(computeReadiness(input), 'D5_TRANSFER_EVIDENCE')?.status).toBe('INSUFFICIENT');
   });
 
+  it('D4/D5 每技能都必须有有效复测，不能由单一技能代证', () => {
+    const input = readyInput();
+    input.retestOutcomes = input.retestOutcomes.filter((row) => row.skill === 'LISTENING');
+    expect(dimension(computeReadiness(input), 'D4_DELAYED_RETENTION')?.status).toBe('INSUFFICIENT');
+    expect(dimension(computeReadiness(input), 'D5_TRANSFER_EVIDENCE')?.status).toBe('INSUFFICIENT');
+  });
+
+  it('越界/非整数复测分数是 invalid，不进入达标分子或分母', () => {
+    for (const score of [-1, 3, 1.5, Number.NaN]) {
+      const input = readyInput();
+      input.retestOutcomes = input.retestOutcomes.map((row) => row.skill === 'LISTENING' ? { ...row, score } : row);
+      expect(dimension(computeReadiness(input), 'D4_DELAYED_RETENTION')?.status).toBe('INSUFFICIENT');
+    }
+  });
+
+  it('同一来源内部冲突显式进入 NEEDS_REVIEW，而非样本不足', () => {
+    const input = readyInput();
+    input.distinctSources[0]!.observations = [
+      { sourceRef: 'src-a', direction: 'UNKNOWN', evidenceRefs: ['ev-a'] },
+      { sourceRef: 'src-b', direction: 'MEETS', evidenceRefs: ['ev-b'] },
+    ];
+    input.distinctSources[0]!.conflicts = ['src-a'];
+    expect(dimension(computeReadiness(input), 'D2_CROSS_SOURCE_CONSISTENCY')?.status).toBe('NEEDS_REVIEW');
+  });
+
   it('USER_APPROVED_TRANSITION 不由 computeReadiness 返回', () => {
     expect(computeReadiness(readyInput()).outcome).not.toBe('USER_APPROVED_TRANSITION');
   });
 });
 
-function gapDraft(skill: string) {
-  return {
-    dimensionKind: 'OFFICIAL' as const, skill, subskill: '', kind: 'GAP' as const,
-    confidence: 'HIGH' as const, evidenceCount: 3, independentCount: 2, freshnessDays: 3,
-    coverageRatio: 0.9, severity: 0.4, reason: '测试缺口', evidenceIds: ['ev-1'],
+function gapDraft(skill: string, over: Partial<SkillGapDraft> = {}): SkillGapDraft {
+  const base: SkillGapDraft = {
+    dimensionKind: 'OFFICIAL', skill, subskill: '', kind: 'GAP',
+    confidence: 'HIGH', evidenceCount: 3, independentCount: 2, freshnessDays: 3,
+    coverageRatio: 0.9, accuracyDelta: null, gapDirection: 'SEVERITY',
+    severity: 0.4, reason: '测试缺口', evidenceIds: ['ev-1'],
     missingEvidence: [], evidenceQuestions: 10, repeatedErrorCount: 0, stale: false,
+    ...over,
   };
+  return { ...base, gapDirection: over.gapDirection ?? deriveGapDirection(base.coverageRatio) };
 }

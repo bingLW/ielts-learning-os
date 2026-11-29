@@ -26,6 +26,7 @@
  */
 
 import { createHash } from 'node:crypto';
+import type { Prisma } from '@prisma/client';
 import {
   planAiAvailable,
   polishExplanations,
@@ -46,12 +47,15 @@ import { resolveAiPicks } from '@/lib/domain/taskCandidate';
 import { defaultTaskEstimate } from '@/lib/domain/taskEstimate';
 import { assertReasonOnlyChanged, FACTOR_LABEL_ZH } from '@/lib/domain/taskPriority';
 import { prisma } from '@/lib/prisma';
+import { assertPlanningSnapshotMutable, PlanningSnapshotImmutableError } from '@/lib/services/confirmationSnapshot';
 import { previewCarryover } from '@/lib/services/carryoverApply';
 import { loadPlanInventory } from '@/lib/services/planInventory';
+import { plannerPolicyRatios } from '@/lib/queries/planning';
 import type { CarryoverPreview } from '@/lib/domain/carryover';
 import {
   buildPlanningSnapshot,
   type PlanEngineContextV27,
+  type PlanningSnapshotResult,
 } from '@/lib/services/planningSnapshot';
 import { getPlannerSettings } from '@/lib/queries/budget';
 import { fail, ok } from '@/lib/result';
@@ -106,6 +110,10 @@ export interface BuildPlanInput {
   /** 诊断计划草案；进入同一候选/快照/装箱链路，不直接写正式任务。 */
   proposalId?: string;
   persistSnapshot?: boolean;
+  /** 确认链路接收纯装配结果，在主事务内落库；不改变返回值。 */
+  onSnapshotPrepared?: (snapshot: PlanningSnapshotResult) => void;
+  /** 规划确认事务内复用同一连接；缺省使用全局客户端。 */
+  db?: Prisma.TransactionClient;
 }
 
 /** 三态徽章（`41 §4.3`）：T07 恒为 `RULE`。 */
@@ -206,6 +214,7 @@ export interface PlanLayerStructure {
 export interface BuildPlanResult {
   snapshotId: string;
   inputHash: string;
+  baselineReportId: string | null;
   ruleVersion: string;
   weightsVersion: string;
   aiMode: AiMode;
@@ -245,9 +254,8 @@ export interface BuildPlanResult {
  * 预览令牌（无状态）：`sha256(['plan', snapshotId, inputHash, budgetOverride ?? '']).slice(0, 24)`。
  * 确认时用同一个 `snapshotId` 反查 `inputHash` 重算，不等 → `CONFLICT`。
  *
- * `budgetOverrideMinutes` 必须进签名：它不进 `PlanningSnapshot.inputHash`（快照装配时
- * 没有这个入参），但会改变落库计划分钟 —— 不签它，preview 传 override=60、confirm 传 90
- * 会命中同一 token 却写出不同计划（「预览 == 实际」被打破）。
+ * `budgetOverrideMinutes` 已进入 `PlanningSnapshot.inputHash` 与 `budgetJson`；令牌仍保留
+ * 该字段作为兼容校验，确保 preview 与 confirm 的显式预算表达完全一致。
  */
 export function previewTokenOf(
   snapshotId: string,
@@ -257,9 +265,11 @@ export function previewTokenOf(
   inventoryFingerprint?: string,
   draftFingerprint?: string,
   proposalFingerprint?: string,
+  baselineReportId?: string | null,
+  parentVersionId?: string | null,
 ): string {
   return createHash('sha256')
-    .update(['plan', snapshotId, inputHash, budgetOverrideMinutes ?? '', carryoverFingerprint ?? '', inventoryFingerprint ?? '', draftFingerprint ?? '', proposalFingerprint ?? ''].join('|'), 'utf8')
+    .update(['plan', snapshotId, inputHash, budgetOverrideMinutes ?? '', carryoverFingerprint ?? '', inventoryFingerprint ?? '', draftFingerprint ?? '', proposalFingerprint ?? '', baselineReportId ?? '', parentVersionId ?? ''].join('|'), 'utf8')
     .digest('hex')
     .slice(0, 24);
 }
@@ -277,20 +287,6 @@ const SKILL_TO_PROBE_AXES: Record<string, { module: ModuleId; primarySkill: Prim
 
 function probeAxesOf(skill: string): { module: ModuleId; primarySkill: PrimarySkill } {
   return SKILL_TO_PROBE_AXES[skill] ?? { module: 'READING', primarySkill: 'FOUNDATION' };
-}
-
-/** 从 `priorityPolicy` JSON 里取 `bufferRatio`（缺失/损坏回落 0）。 */
-function bufferRatioOf(raw: string | null | undefined): number {
-  try {
-    const parsed = JSON.parse(raw ?? '{}') as Record<string, unknown>;
-    const value = parsed.bufferRatio;
-    if (typeof value === 'number' && Number.isFinite(value)) {
-      return Math.min(0.3, Math.max(0, value));
-    }
-  } catch {
-    // 配置损坏：回落到 0（v2.1 行为）
-  }
-  return 0;
 }
 
 /** 缺口裁决反查表：`skillGapKey → GapKindForMapping`。 */
@@ -534,6 +530,7 @@ async function applyAiLayer(args: {
   budgetDays: { date: string; minutes: number; isRestDay: boolean }[];
 }): Promise<AiLayerResult> {
   if (args.allowAi !== true) return { ...AI_OFF, rejected: [] };
+  await assertPlanningSnapshotMutable(prisma, args.snapshotId);
   if (!(await planAiAvailable(prisma))) return { ...AI_OFF, rejected: [] };
 
   const scheduledKeys = new Set<string>();
@@ -667,31 +664,40 @@ async function applyAiLayer(args: {
   }
 
   // ── 记账：采纳写回快照元数据（不是计划行）；超预算写回决策资格 ──
-  if (acceptedScheduled.length > 0) {
-    await prisma.taskCandidate.updateMany({
-      where: { snapshotId: args.snapshotId, candidateKey: { in: acceptedScheduled } },
-      data: { isAiSuggested: true, aiCallLogId: suggest.callLogId },
+  if (acceptedScheduled.length > 0 || overBudgetReason.size > 0) {
+    await prisma.$transaction(async (tx) => {
+      await assertPlanningSnapshotMutable(tx, args.snapshotId);
+      if (acceptedScheduled.length > 0) {
+        const updated = await tx.taskCandidate.updateMany({
+          where: { snapshotId: args.snapshotId, candidateKey: { in: acceptedScheduled } },
+          data: { isAiSuggested: true, aiCallLogId: suggest.callLogId },
+        });
+        if (updated.count !== acceptedScheduled.length) throw new Error('AI 采纳记账缺少候选行，已回滚');
+      }
+      if (overBudgetReason.size > 0) {
+        const rows = await tx.taskCandidate.findMany({
+          where: { snapshotId: args.snapshotId, candidateKey: { in: [...overBudgetReason.keys()] } },
+          select: { id: true, candidateKey: true },
+        });
+        for (const row of rows) {
+          const updated = await tx.taskPriorityDecision.updateMany({
+            where: { snapshotId: args.snapshotId, candidateId: row.id },
+            data: {
+              eligibility: 'REJECTED_AI_OVER_BUDGET',
+              blockedReason: overBudgetReason.get(row.candidateKey) ?? 'AI 建议被调度器拒绝',
+            },
+          });
+          if (updated.count !== 1) throw new Error('AI 拒绝记账缺少候选决策，已回滚');
+        }
+      }
     });
+  }
+  if (acceptedScheduled.length > 0) {
     const accepted = new Set(acceptedScheduled);
     for (const candidate of args.pool) {
       if (!accepted.has(candidate.candidateKey)) continue;
       candidate.isAiSuggested = true;
       candidate.aiCallLogId = suggest.callLogId;
-    }
-  }
-  if (overBudgetReason.size > 0) {
-    const rows = await prisma.taskCandidate.findMany({
-      where: { snapshotId: args.snapshotId, candidateKey: { in: [...overBudgetReason.keys()] } },
-      select: { id: true, candidateKey: true },
-    });
-    for (const row of rows) {
-      await prisma.taskPriorityDecision.updateMany({
-        where: { snapshotId: args.snapshotId, candidateId: row.id },
-        data: {
-          eligibility: 'REJECTED_AI_OVER_BUDGET',
-          blockedReason: overBudgetReason.get(row.candidateKey) ?? 'AI 建议被调度器拒绝',
-        },
-      });
     }
   }
 
@@ -720,6 +726,7 @@ async function applyAiLayer(args: {
  * @param input 用途 / 基准日 / 视野 / 阶段
  */
 export async function buildPlan(input: BuildPlanInput): Promise<ActionResult<BuildPlanResult>> {
+  const db: typeof prisma | Prisma.TransactionClient = input.db ?? prisma;
   if (input.persistSnapshot === false && input.allowAi === true) {
     return fail('VALIDATION', '零写预览不调用 AI；请将 allowAi 设为 false 后重试');
   }
@@ -732,8 +739,12 @@ export async function buildPlan(input: BuildPlanInput): Promise<ActionResult<Bui
     stageId: input.stageId,
     planDate: input.planDate,
     proposalId: input.proposalId,
+    budgetOverrideMinutes: input.budgetOverrideMinutes,
+    draftId: input.draftId,
+    db: input.db,
   });
   if (!snapshot.ok) return fail(snapshot.code, snapshot.error);
+  input.onSnapshotPrepared?.(snapshot.data);
 
   const { snapshotId, inputHash, ruleVersion, weightsVersion, context } = snapshot.data;
   const layer = layerOf(input.horizonDays);
@@ -743,7 +754,7 @@ export async function buildPlan(input: BuildPlanInput): Promise<ActionResult<Bui
   // `activeAllocationFor` 对「无档案」和「档案损坏」都返回 null，两者必须可区分：
   // 前者合法回落默认值，后者必须 fail('VALIDATION')（不能静默配平成 25/25/25/25）。
   if (context.stage.profileCode) {
-    const profileRow = await prisma.skillAllocationProfile.findFirst({
+    const profileRow = await db.skillAllocationProfile.findFirst({
       where: { profileCode: context.stage.profileCode, isActive: true },
       orderBy: { effectiveFrom: 'desc' },
       select: { listeningPct: true, readingPct: true, speakingPct: true, writingPct: true },
@@ -765,8 +776,8 @@ export async function buildPlan(input: BuildPlanInput): Promise<ActionResult<Bui
   }
 
   // ── bufferRatio 来自 PlannerSettings.priorityPolicy（缺失回落 0） ──
-  const settings = await getPlannerSettings();
-  const bufferRatio = bufferRatioOf(settings?.priorityPolicy);
+  const settings = await getPlannerSettings(db);
+  const { bufferRatio } = plannerPolicyRatios(settings?.priorityPolicy);
 
   // ── 候选 → RankedCandidateInput[]（candidates 与 decisions 同序，§3.1） ──
   const kindByKey = gapKindByKey([...context.gaps, ...context.uncertainties, ...context.unknowns]);
@@ -817,17 +828,13 @@ export async function buildPlan(input: BuildPlanInput): Promise<ActionResult<Bui
     reason: gap.reason,
   }));
 
-  // ── 预算覆盖只作用于 asOfDate 当日 ──
-  const budgetDays = context.budgetDays.map((day) =>
-    input.budgetOverrideMinutes !== undefined && day.date === input.asOfDate
-      ? { ...day, minutes: input.budgetOverrideMinutes, isRestDay: input.budgetOverrideMinutes === 0 }
-      : day,
-  );
+  // ── 预算已由唯一 resolver 连同显式覆盖一起装配进快照，这里不再二次解析 ──
+  const budgetDays = context.budgetDays;
 
   const todayBudget = budgetDays.find((day) => day.date === input.asOfDate);
-  const inventory = await loadPlanInventory(input.asOfDate, budgetDays.at(-1)?.date ?? input.asOfDate);
+  const inventory = await loadPlanInventory(input.asOfDate, budgetDays.at(-1)?.date ?? input.asOfDate, db);
   const carryover = input.purpose === 'GENERATE' && (layer === 'DAY' || layer === 'WEEK') && todayBudget
-    ? await previewCarryover(input.asOfDate, todayBudget.minutes)
+    ? await previewCarryover(input.asOfDate, todayBudget.minutes, db)
     : null;
   const carryoverMinutes = carryover?.decisions
     .filter((decision) => decision.action === 'PROMOTE' || decision.action === 'DEMOTE')
@@ -913,15 +920,21 @@ export async function buildPlan(input: BuildPlanInput): Promise<ActionResult<Bui
   }
 
   // ── aiMode 三态：规则结果先算完，AI 只能润色措辞/挑候选，不能改调度字段 ──
-  const ai = await applyAiLayer({
-    allowAi: context.proposal ? false : input.allowAi,
-    snapshotId,
-    asOfDate: input.asOfDate,
-    pool: context.candidates,
-    pairByKey: pairByCandidateKey,
-    ruleDays,
-    budgetDays,
-  });
+  let ai: AiLayerResult;
+  try {
+    ai = await applyAiLayer({
+      allowAi: context.proposal ? false : input.allowAi,
+      snapshotId,
+      asOfDate: input.asOfDate,
+      pool: context.candidates,
+      pairByKey: pairByCandidateKey,
+      ruleDays,
+      budgetDays,
+    });
+  } catch (error) {
+    if (error instanceof PlanningSnapshotImmutableError) return fail('CONFLICT', error.message);
+    throw error;
+  }
 
   const days: BuildPlanResult['days'] = ruleDays.map((day) => ({
     date: day.date,
@@ -942,12 +955,19 @@ export async function buildPlan(input: BuildPlanInput): Promise<ActionResult<Bui
 
   const tradeoffs = aggregateTradeoffs(ruleDays.map((day) => ({ result: day.result })));
   const draftFingerprint = createHash('sha256')
-    .update(JSON.stringify({ days, layerStructure, aiMode: ai.mode, rejectedAiSuggestions: ai.rejected }), 'utf8')
+    .update(JSON.stringify({
+      days,
+      layerStructure,
+      aiMode: ai.mode,
+      rejectedAiSuggestions: ai.rejected,
+      decisions: context.decisions.map(({ candidateKey, priority }) => ({ candidateKey, priority })),
+    }), 'utf8')
     .digest('hex');
 
   return ok({
     snapshotId,
     inputHash,
+    baselineReportId: context.baselineReportId,
     ruleVersion,
     weightsVersion,
     aiMode: ai.mode,

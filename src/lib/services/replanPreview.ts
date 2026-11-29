@@ -14,7 +14,7 @@
  */
 
 import { createHash } from 'node:crypto';
-import type { PlanTask } from '@prisma/client';
+import type { PlanTask, Prisma } from '@prisma/client';
 import { MODULE_META } from '@/lib/constants';
 import { RULE_VERSION } from '@/lib/domain/planningSnapshot';
 import { diffPlan, type DiffRow, type ReplanDiff } from '@/lib/domain/planDiff';
@@ -25,7 +25,7 @@ import {
   type NewTaskSpec,
   type ReplanAction,
 } from '@/lib/domain/replan';
-import { getEffectiveBudget, getPlannerSettings } from '@/lib/queries/budget';
+import { getEffectiveBudget, getPlannerSettings, type EffectiveBudget } from '@/lib/queries/budget';
 import { getNetMinutesOfDate } from '@/lib/queries/plan';
 import {
   loadPlanEngineContext,
@@ -36,6 +36,18 @@ import {
 import { getActiveStage } from '@/lib/queries/stages';
 import { effectiveActualMinutesByTask } from '@/lib/services/carryoverApply';
 import { reservedMinutesForTask } from '@/lib/services/planInventory';
+import {
+  buildPlanningSnapshot,
+  type BuildPlanningSnapshotInput,
+  type PlanningSnapshotResult,
+} from '@/lib/services/planningSnapshot';
+import { persistConfirmationSnapshotInTransaction, PlanningSnapshotIdentityError } from '@/lib/services/confirmationSnapshot';
+import {
+  acquireSqlitePlanningWriteLock,
+  SqlitePlanningConflictError,
+} from '@/lib/services/sqlitePlanningGuard';
+import { assertDiagnosticGate } from '@/lib/services/diagnosticGate';
+import { getBusinessTimezone } from '@/lib/businessTime';
 import { prisma } from '@/lib/prisma';
 import { fail, ok } from '@/lib/result';
 import type {
@@ -46,6 +58,8 @@ import type {
   TaskSourceKind,
   TaskStatus,
 } from '@/lib/types';
+
+type ReplanReader = typeof prisma | Prisma.TransactionClient;
 
 /** 重排预览输入（`41 §2.7`）。 */
 export interface ReplanPreviewInput {
@@ -73,12 +87,17 @@ export interface ConfirmReplanInput extends ReplanPreviewInput {
 /** 一次 dry-run 的完整中间产物（preview 与 confirm 共用同一份计算）。 */
 interface ReplanDryRun {
   stageId: string;
+  baselineReportId: string;
+  timeZone: string;
+  budget: EffectiveBudget;
   existingTasks: ExistingTask[];
   nextVersion: number;
   actualMinutesToday: number;
   diff: ReplanDiff;
   previewToken: string;
   snapshotId: string;
+  snapshotInputHash: string;
+  prepared: PlanningSnapshotResult;
   actions: ReplanAction[];
   newTasks: NewTaskSpec[];
   scheduledRetestIds: string[];
@@ -251,16 +270,41 @@ function fingerprintTokens(args: {
   newBudgetMinutes: number;
   isRestDay: boolean;
   weightsVersion: string;
+  baselineReportId: string;
   existingTasks: ExistingTask[];
   actualMinutesToday: number;
   lockedTaskIds: string[];
   actions: ReplanAction[];
   newTasks: NewTaskSpec[];
+  snapshotInputHash: string;
 }): { previewToken: string; snapshotId: string } {
-  const sortedTaskFingerprint = [...args.existingTasks]
-    .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
-    .map((t) => `${t.id}:${t.status}:${t.timerStatus ?? 'IDLE'}:${t.timerVersion ?? 0}:${t.plannedMinutes}:${t.actualMinutes}:${t.planVersion}:${t.movedToDate ?? ''}:${t.movedCount ?? 0}:${t.priority}:${t.splittable}:${t.minChunkMinutes}`)
-    .join(',');
+  const sortedTaskFingerprint = JSON.stringify(
+    [...args.existingTasks]
+      .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+      .map((task) => [
+        task.id,
+        task.module,
+        task.skill,
+        task.status,
+        task.timerStatus ?? 'IDLE',
+        task.timerVersion ?? 0,
+        task.timerRunning ?? false,
+        task.plannedMinutes,
+        task.actualMinutes,
+        task.planVersion,
+        task.movedToDate ?? null,
+        task.movedCount ?? 0,
+        task.priority,
+        task.sourceKind,
+        task.splittable,
+        task.minChunkMinutes,
+        task.sortOrder,
+        task.track,
+        task.primarySkill,
+        task.resourceId,
+        task.note,
+      ]),
+  );
 
   const sortedLockedIds = [...args.lockedTaskIds].sort().join(',');
 
@@ -268,7 +312,9 @@ function fingerprintTokens(args: {
     'replan',
     RULE_VERSION,
     args.weightsVersion,
+    args.baselineReportId,
     args.planDate,
+    args.snapshotInputHash,
     String(args.newBudgetMinutes),
     args.isRestDay ? 1 : 0,
     sortedTaskFingerprint,
@@ -288,11 +334,20 @@ function fingerprintTokens(args: {
 }
 
 /** 读库 + 调用 `replanDailyTasks()` + 组 diff + 算 token。preview 与 confirm 共用。 */
-async function runReplan(input: ReplanPreviewInput): Promise<ActionResult<ReplanDryRun>> {
-  const stage = await getActiveStage();
+async function runReplan(
+  input: ReplanPreviewInput,
+  timeZone?: string,
+  db: ReplanReader = prisma,
+): Promise<ActionResult<ReplanDryRun>> {
+  const resolvedTimeZone = timeZone ?? await getBusinessTimezone();
+  const gate = await assertDiagnosticGate(db);
+  if (!gate.ok) return fail(gate.code, gate.error);
+  const baselineReportId = gate.data.baselineReportId!;
+  const stage = await getActiveStage(db);
   if (!stage) return fail('PRECONDITION', '请先在「阶段与验收」页激活一个阶段');
+  const budget = await getEffectiveBudget(input.planDate, db, input.newBudgetMinutes, input.isRestDay);
 
-  const rows = await prisma.planTask.findMany({
+  const rows = await db.planTask.findMany({
     where: { planDate: input.planDate },
     orderBy: { sortOrder: 'asc' },
   });
@@ -300,7 +355,7 @@ async function runReplan(input: ReplanPreviewInput): Promise<ActionResult<Replan
     return fail('PRECONDITION', '当日尚无任务，请直接生成计划，无需重排');
   }
 
-  const actualByTask = await effectiveActualMinutesByTask(rows);
+  const actualByTask = await effectiveActualMinutesByTask(rows, db);
   const existingTasks = rows.map((row) => {
     const actualMinutes = actualByTask.get(row.id) ?? 0;
     return mapToExistingTask({ ...row, actualMinutes });
@@ -324,21 +379,21 @@ async function runReplan(input: ReplanPreviewInput): Promise<ActionResult<Replan
       0,
     );
   const taskActualMinutes = existingTasks.reduce((sum, task) => sum + Math.max(0, task.actualMinutes), 0);
-  const actualMinutesToday = Math.max(await getNetMinutesOfDate(input.planDate), taskActualMinutes);
-  const budgetAfterActual = Math.round(input.newBudgetMinutes) - actualMinutesToday;
+  const actualMinutesToday = Math.max(await getNetMinutesOfDate(input.planDate, db), taskActualMinutes);
+  const budgetAfterActual = budget.minutes - actualMinutesToday;
   if (reservedByLocked > Math.max(0, budgetAfterActual)) {
     return fail('PRECONDITION', `锁定任务剩余 ${reservedByLocked} 分钟，超过当日已发生时长后的剩余预算 ${Math.max(0, budgetAfterActual)} 分钟；请先提高预算或解锁任务`);
   }
-  const effectiveBudget = Math.round(input.newBudgetMinutes) - reservedByLocked;
+  const effectiveBudget = budget.minutes - reservedByLocked;
 
-  const nextVersion = await nextPlanVersion(input.planDate);
-  const isRestDay = input.isRestDay ?? input.newBudgetMinutes === 0;
+  const nextVersion = await nextPlanVersion(input.planDate, db);
+  const isRestDay = budget.isRestDay;
 
   // 未开始任务即将被 DEFER，挂在其上的复测要重新计入预算（与 v2.1 replan action 同口径）。
   const deferrableIds = unlocked
     .filter((task) => task.status === 'TODO' && task.actualMinutes <= 0)
     .map((task) => task.id);
-  const planInput = await loadPlanEngineContext(input.planDate, stage, deferrableIds);
+  const planInput = await loadPlanEngineContext(input.planDate, stage, deferrableIds, db);
 
   const replan = replanDailyTasks({
     existingTasks: unlocked,
@@ -351,14 +406,14 @@ async function runReplan(input: ReplanPreviewInput): Promise<ActionResult<Replan
   if (!replan.ok) return fail('VALIDATION', replan.error);
 
   const [budgetBefore, settings] = await Promise.all([
-    getEffectiveBudget(input.planDate),
-    getPlannerSettings(),
+    getEffectiveBudget(input.planDate, db),
+    getPlannerSettings(db),
   ]);
   const weightsVersion = weightsVersionOf(settings?.priorityPolicy);
 
   const diff = buildDiff({
     planDate: input.planDate,
-    newBudgetMinutes: input.newBudgetMinutes,
+    newBudgetMinutes: budget.minutes,
     budgetBeforeMinutes: budgetBefore.minutes,
     locked,
     unlocked,
@@ -368,26 +423,50 @@ async function runReplan(input: ReplanPreviewInput): Promise<ActionResult<Replan
     warnings: replan.warnings,
   });
 
+  const snapshotInput: BuildPlanningSnapshotInput = {
+    purpose: 'REPLAN',
+    asOfDate: input.planDate,
+    planDate: input.planDate,
+    timeZone: resolvedTimeZone,
+    horizonDays: 1,
+    stageId: stage.id,
+    budgetOverrideMinutes: budget.minutes,
+    budgetOverrideIsRestDay: budget.isRestDay,
+    existingTaskKeys: existingTasks.map((task) => task.id),
+    actualMinutesToday,
+    persist: false,
+    db: db === prisma ? undefined : db,
+  };
+  const prepared = await buildPlanningSnapshot(snapshotInput);
+  if (!prepared.ok) return fail(prepared.code, prepared.error);
+
   const tokens = fingerprintTokens({
     planDate: input.planDate,
-    newBudgetMinutes: input.newBudgetMinutes,
+    newBudgetMinutes: budget.minutes,
     isRestDay,
     weightsVersion,
+    baselineReportId,
     existingTasks,
     actualMinutesToday,
     lockedTaskIds: [...lockedIds],
     actions: replan.actions,
     newTasks: replan.newTasks,
+    snapshotInputHash: prepared.data.inputHash,
   });
 
   return ok({
     stageId: stage.id,
+    baselineReportId,
+    timeZone: resolvedTimeZone,
+    budget,
     existingTasks,
     nextVersion,
     actualMinutesToday,
     diff,
     previewToken: tokens.previewToken,
     snapshotId: tokens.snapshotId,
+    snapshotInputHash: prepared.data.inputHash,
+    prepared: prepared.data,
     actions: replan.actions,
     newTasks: replan.newTasks,
     scheduledRetestIds: replan.scheduledRetestIds,
@@ -436,16 +515,14 @@ export async function confirmReplan(
   const run = await runReplan(input);
   if (!run.ok) return fail(run.code, run.error);
   const {
-    stageId,
-    existingTasks,
-    nextVersion,
-    actualMinutesToday,
+    baselineReportId: expectedBaselineReportId,
+    timeZone,
     diff,
     previewToken,
-    snapshotId,
-    actions,
+    snapshotId: expectedSnapshotId,
+    snapshotInputHash,
+    prepared,
     newTasks,
-    scheduledRetestIds,
   } = run.data;
 
   if (previewToken !== input.previewToken) {
@@ -461,28 +538,72 @@ export async function confirmReplan(
   });
   if (already) return fail('CONFLICT', '该预览已确认过，请刷新预览再确认');
 
-  const moduleById = new Map(existingTasks.map((task) => [task.id, task.module]));
-  const isRestDay = input.isRestDay ?? input.newBudgetMinutes === 0;
-  const beforeSnapshot = JSON.stringify(
-    existingTasks.map((task) => ({
-      id: task.id,
-      module: task.module,
-      plannedMinutes: task.plannedMinutes,
-      actualMinutes: task.actualMinutes,
-      status: task.status,
-    })),
-  );
+  if (snapshotInputHash !== prepared.inputHash) {
+    return fail('CONFLICT', '计划快照输入已变化，请刷新预览再确认');
+  }
 
   // 主材料映射是只读查询，必须在事务外取：事务内调全局 prisma 会另开连接，SQLite 死锁。
   const resourceMap = newTasks.length > 0 ? await primaryResourceMap() : {};
 
   try {
-  await prisma.$transaction(async (tx) => {
+    const committed = await prisma.$transaction(async (tx) => {
+      await acquireSqlitePlanningWriteLock(tx);
+      const gate = await assertDiagnosticGate(tx, expectedBaselineReportId);
+      if (!gate.ok) throw new ReplanConflictError();
+      const rebuilt = await runReplan(input, timeZone, tx);
+      if (!rebuilt.ok) {
+        if (rebuilt.code === 'CONFLICT') throw new ReplanConflictError();
+        throw new ReplanBudgetError(rebuilt.error);
+      }
+      if (rebuilt.data.previewToken !== previewToken
+        || rebuilt.data.snapshotId !== expectedSnapshotId
+        || rebuilt.data.snapshotInputHash !== snapshotInputHash) {
+        throw new SqlitePlanningConflictError();
+      }
+      const {
+        stageId,
+        baselineReportId,
+        budget,
+        existingTasks,
+        nextVersion,
+        actualMinutesToday,
+        diff,
+        snapshotId,
+        prepared,
+        actions,
+        newTasks,
+        scheduledRetestIds,
+      } = rebuilt.data;
+      const moduleById = new Map(existingTasks.map((task) => [task.id, task.module]));
+      const isRestDay = budget.isRestDay;
+      const beforeSnapshot = JSON.stringify(
+        existingTasks.map((task) => ({
+          id: task.id,
+          module: task.module,
+          plannedMinutes: task.plannedMinutes,
+          actualMinutes: task.actualMinutes,
+          status: task.status,
+        })),
+      );
+      const currentResourceMap = newTasks.length > 0 ? await primaryResourceMap(tx) : {};
+      if (JSON.stringify(currentResourceMap) !== JSON.stringify(resourceMap)) {
+        throw new ReplanConflictError();
+      }
+    const currentStage = await tx.stage.findUnique({ where: { id: stageId } });
+    if (!currentStage || currentStage.status !== 'ACTIVE'
+      || currentStage.code !== prepared.context.stage.code
+      || currentStage.profileCode !== prepared.context.stage.profileCode
+      || prepared.context.baselineReportId !== baselineReportId) {
+      throw new ReplanConflictError();
+    }
     const duplicate = await tx.planVersion.findUnique({
       where: { idempotencyKey: input.idempotencyKey },
       select: { id: true },
     });
     if (duplicate) throw new ReplanConflictError();
+    const confirmedSnapshotId = await persistConfirmationSnapshotInTransaction(tx, prepared, {
+      purpose: 'REPLAN', asOfDate: input.planDate, layer: 'DAY', snapshotId,
+    });
     const currentRows = await tx.planTask.findMany({ where: { planDate: input.planDate } });
     const currentActual = await effectiveActualMinutesByTask(currentRows, tx);
     const currentFingerprint = currentRows.map((row) => ({
@@ -490,6 +611,24 @@ export async function confirmReplan(
       actualMinutes: currentActual.get(row.id) ?? 0,
     })).sort((a, b) => a.id.localeCompare(b.id));
     if (JSON.stringify(currentFingerprint) !== JSON.stringify([...existingTasks].sort((a, b) => a.id.localeCompare(b.id)))) {
+      throw new ReplanConflictError();
+    }
+
+    const budgetValues = {
+      plannedAvailableMinutes: budget.minutes,
+      isRestDay,
+      tierCode: budget.tierCode,
+      budgetType: budget.budgetType,
+      source: 'USER' as const,
+      isInitialSuggestion: false,
+    };
+    await tx.dailyBudget.upsert({
+      where: { date: input.planDate },
+      create: { date: input.planDate, ...budgetValues },
+      update: budgetValues,
+    });
+    const committedBudget = await getEffectiveBudget(input.planDate, tx);
+    if (committedBudget.minutes !== budget.minutes || committedBudget.isRestDay !== isRestDay) {
       throw new ReplanConflictError();
     }
 
@@ -602,24 +741,9 @@ export async function confirmReplan(
       (sum, task) => sum + reservedMinutesForTask(task, actualByTask.get(task.id) ?? 0),
       nonTaskActualMinutes,
     );
-    if (committedMinutes > Math.round(input.newBudgetMinutes)) {
-      throw new ReplanBudgetError(`重排后有效任务共 ${committedMinutes} 分钟，超过预算 ${Math.round(input.newBudgetMinutes)} 分钟`);
+    if (committedMinutes > committedBudget.minutes) {
+      throw new ReplanBudgetError(`重排后有效任务共 ${committedMinutes} 分钟，超过预算 ${committedBudget.minutes} 分钟`);
     }
-
-    await tx.dailyBudget.upsert({
-      where: { date: input.planDate },
-      create: {
-        date: input.planDate,
-        plannedAvailableMinutes: Math.round(input.newBudgetMinutes),
-        isRestDay: isRestDay,
-        source: 'USER',
-      },
-      update: {
-        plannedAvailableMinutes: Math.round(input.newBudgetMinutes),
-        isRestDay: isRestDay,
-        source: 'USER',
-      },
-    });
 
     // 写一条 REPLAN 版本（幂等键唯一，token 失效则到不了这里）。
     await tx.planVersion.create({
@@ -628,24 +752,44 @@ export async function confirmReplan(
         version: nextVersion,
         changeSource: 'REPLAN',
         reason: input.reason ?? '预算变更后重新规划',
-        budgetMinutes: input.newBudgetMinutes,
+        budgetMinutes: committedBudget.minutes,
         actualMinutesAtChange: actualMinutesToday,
         beforeSnapshot,
         afterSnapshot: JSON.stringify({
           summary: diff.summary,
           entries: diff.entries,
           taskIds: activeRows.map((task) => task.id),
+          selectedTasks: activeRows.map((task) => ({
+            id: task.id, title: task.note ?? task.module,
+            minutes: task.plannedMinutes, priority: task.priority, sourceKind: task.sourceKind,
+          })),
+          excludedTasks: diff.entries.filter((entry) => entry.kind === 'REMOVE'),
+          carryover: null,
           totalMinutes: committedMinutes,
           layer: 'DAY',
+          snapshotId: confirmedSnapshotId,
+          ruleVersion: prepared.ruleVersion,
+          weightsVersion: prepared.weightsVersion,
+          baselineReportId,
+          budgetMinutes: committedBudget.minutes,
+          candidateSources: [...new Set(prepared.context.candidates.map((candidate) => candidate.sourceKind))],
+          scoringFactors: [...new Set(prepared.context.decisions.flatMap((decision) => Object.keys(decision.factors)))],
+          confirmedAt: new Date().toISOString(),
+          idempotencyKey: input.idempotencyKey,
         }),
         idempotencyKey: input.idempotencyKey,
-        snapshotId,
+        snapshotId: confirmedSnapshotId,
         layer: 'DAY',
       },
     });
-  });
-  return ok({ version: nextVersion, applied: diff.summary });
+    return { version: nextVersion, applied: diff.summary };
+    },
+    { maxWait: 10_000, timeout: 30_000 });
+    return ok(committed);
   } catch (error) {
+    if (error instanceof SqlitePlanningConflictError || error instanceof PlanningSnapshotIdentityError) {
+      return fail('CONFLICT', error.message);
+    }
     if (error instanceof ReplanConflictError) {
       return fail('CONFLICT', '计划在预览后已变化，请刷新预览再确认');
     }

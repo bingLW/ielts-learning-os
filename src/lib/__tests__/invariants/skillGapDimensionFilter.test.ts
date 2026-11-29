@@ -77,8 +77,12 @@ function findUnfilteredGapQueries(source: string): number[] {
  */
 const ALLOWLIST: { file: string; reason: string }[] = [
   {
-    file: 'src/lib/services/planningSnapshot.ts',
+    file: 'src/lib/services/confirmationSnapshot.ts',
     reason: '按 snapshotId 建全维度 gapId 反查表（要同时映射 OFFICIAL 与 AUXILIARY）',
+  },
+  {
+    file: 'src/lib/services/planningSnapshot.ts',
+    reason: '候选落库时按 snapshotId 建全维度 gapId 反查表',
   },
 ];
 

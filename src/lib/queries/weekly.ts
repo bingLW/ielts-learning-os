@@ -97,8 +97,6 @@ export async function getWeeklyRawInput(
   const prevEnd = addDays(weekEnd, -7);
   const startInstant = toUtcInstant(weekStart, '00:00', timeZone);
   const endInstant = endOfBusinessDay(weekEnd, timeZone);
-  const prevStartInstant = toUtcInstant(prevStart, '00:00', timeZone);
-  const prevEndInstant = endOfBusinessDay(prevEnd, timeZone);
 
   const [
     splitRows,
@@ -367,7 +365,6 @@ export async function getWeeklyReview(
 /** 最近 N 周（含本周）的下拉选项。 */
 export async function listWeekOptions(count = 8, nowDateParam?: string): Promise<WeeklyWeekOptionDto[]> {
   const nowDate = await resolveBusinessDate(nowDateParam);
-  const current = isoWeekOf(nowDate);
   const existing = await prisma.weeklyReview.findMany({ select: { isoYear: true, isoWeek: true } });
   const savedSet = new Set(existing.map((row) => `${row.isoYear}-${row.isoWeek}`));
 

@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createTestDb } from '@/lib/__tests__/helpers/testDb';
+import { createDiagnosticBaselineFixture } from '@/lib/__tests__/helpers/diagnosticBaseline';
 import { READINESS_RULE_VERSION, type ReadinessDimensionCode } from '@/lib/domain/readiness';
 
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn(), revalidateTag: vi.fn() }));
@@ -28,7 +29,7 @@ async function createReview(options: { outcome?: string; status?: string; stageI
   return prisma.stageReadinessReview.create({ data: {
     stageId, snapshotId: snapshot.id, outcome: options.outcome ?? 'READY_FOR_REVIEW',
     ruleVersion: READINESS_RULE_VERSION,
-    criteriaJson: JSON.stringify({ schemaVersion: 2, dimensions: CODES.map((code) => ({
+    criteriaJson: JSON.stringify({ schemaVersion: 2, snapshot: { ruleVersion: READINESS_RULE_VERSION }, dimensions: CODES.map((code) => ({
       code, label: code, status: options.status ?? 'PASS', detail: '测试快照', evidenceRefs: ['ev-1'], suggestion: '补测',
     })) }),
   } });
@@ -67,6 +68,8 @@ describe('AC-03 评审快照', () => {
 
 describe('阶段确认门禁', () => {
   it('READY + 用户确认才写 USER_APPROVED_TRANSITION 和 StageTransitionLog', async () => {
+    await prisma.placementReport.deleteMany();
+    await createDiagnosticBaselineFixture(prisma, { active: true });
     const review = await createReview();
     const confirm = await confirmStageTransitionAction({ reviewId: review.id, toStageCode: 'S2_A2_B1', reason: '证据已满足，用户本人确认进入下一阶段', confirmedBy: '本人' });
     expect(confirm.ok).toBe(true);
@@ -78,6 +81,20 @@ describe('阶段确认门禁', () => {
     expect(log.evidenceSnapshot).toBe(updated.criteriaJson);
     expect((await prisma.stage.findUniqueOrThrow({ where: { id: STAGE_ID } })).status).toBe('COMPLETED');
     expect((await prisma.stage.findUniqueOrThrow({ where: { code: 'S2_A2_B1' } })).status).toBe('ACTIVE');
+  });
+
+  it('旧规则生成的 READY 评审不能绕过当前阶段证据边界', async () => {
+    await prisma.placementReport.deleteMany();
+    await createDiagnosticBaselineFixture(prisma, { active: true });
+    const review = await createReview();
+    await prisma.stageReadinessReview.update({ where: { id: review.id }, data: { ruleVersion: 'v2.7.2-readiness-2' } });
+    const count = await prisma.stageTransitionLog.count();
+    const result = await confirmStageTransitionAction({
+      reviewId: review.id, toStageCode: 'S2_A2_B1', reason: '旧规则评审未应用阶段证据边界，不得确认晋级', confirmedBy: '本人',
+    });
+    expect(result).toMatchObject({ ok: false, code: 'PRECONDITION', error: expect.stringContaining('旧版就绪度规则') });
+    expect(await prisma.stageTransitionLog.count()).toBe(count);
+    expect((await prisma.stageReadinessReview.findUniqueOrThrow({ where: { id: review.id } })).userConfirmed).toBe(false);
   });
 
   it.each([
@@ -110,6 +127,8 @@ describe('阶段确认门禁', () => {
   });
 
   it('重复确认同一 review → CONFLICT', async () => {
+    await prisma.placementReport.deleteMany();
+    await createDiagnosticBaselineFixture(prisma, { active: true });
     const review = await createReview();
     const payload = { reviewId: review.id, toStageCode: 'S2_A2_B1', reason: '证据已满足，用户本人确认进入下一阶段', confirmedBy: '本人' };
     expect((await confirmStageTransitionAction(payload)).ok).toBe(true);

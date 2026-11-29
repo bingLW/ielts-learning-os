@@ -8,6 +8,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { createTestDb } from '@/lib/__tests__/helpers/testDb';
+import { createDiagnosticBaselineFixture } from '@/lib/__tests__/helpers/diagnosticBaseline';
 
 const { prisma, cleanup } = await createTestDb();
 
@@ -54,6 +55,7 @@ async function createTask(seed: {
 }
 
 beforeAll(async () => {
+  await createDiagnosticBaselineFixture(prisma, { active: true });
   await prisma.stage.create({
     data: { id: STAGE_ID, code: 'CARRYOVER_TEST', nameZh: 'carryover 测试', estDaysMin: 30, status: 'ACTIVE' },
   });
@@ -84,6 +86,7 @@ describe('T08 carryover 落库（AC-11 ⑩）', () => {
       targetDate: AS_OF,
       decisions: policy.decisions,
       expectedFingerprint: carryoverTaskFingerprint(overdueInput),
+      budgetMinutes: 100,
     });
     expect(applied.ok).toBe(true);
     if (!applied.ok) return;

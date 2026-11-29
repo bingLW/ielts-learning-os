@@ -61,9 +61,9 @@ describe('taskAxesOf / skillOfModule：收编回归', () => {
 
   it('14 个模块 × 关键 targetSkill → skill/primarySkill/track 三者都在各自枚举内', () => {
     expect(MODULES.length).toBeGreaterThanOrEqual(14);
-    for (const module of MODULES) {
+    for (const moduleId of MODULES) {
       for (const target of ['VOCABULARY', 'GRAMMAR', 'LISTENING', 'OTHER']) {
-        const axes = taskAxesOf(module, target);
+        const axes = taskAxesOf(moduleId, target);
         expect(axes.skill).toBeTruthy();
         expect(axes.primarySkill).toBeTruthy();
         expect(axes.track).toBeTruthy();
@@ -81,8 +81,8 @@ describe('taskAxesOf / skillOfModule：收编回归', () => {
       SPEAKING: 'SPEAKING',
       WRITING: 'WRITING',
     };
-    for (const [module, skill] of Object.entries(expected)) {
-      expect(skillOfModule(module, 'ANYTHING')).toBe(skill);
+    for (const [moduleId, skill] of Object.entries(expected)) {
+      expect(skillOfModule(moduleId, 'ANYTHING')).toBe(skill);
     }
     expect(skillOfModule('UNKNOWN_MODULE', 'VOCABULARY')).toBe('VOCAB');
     expect(skillOfModule('UNKNOWN_MODULE', 'GRAMMAR')).toBe('GRAMMAR');

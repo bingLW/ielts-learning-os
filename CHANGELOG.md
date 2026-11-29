@@ -2,6 +2,44 @@
 
 本项目采用手工维护的版本记录；每个条目只列已实际执行并验证的内容。
 
+## v2.7.2 — 2026-11-29（首次使用收尾；NOT READY FOR FIRST USE）
+
+### 首次使用与诊断门禁
+
+- 新增 `/first-use` 持久化向导：健康检查、目标、动态预算、隐私、诊断、报告、基线确认和计划预览。
+- 新增统一服务端诊断门禁与六态状态；正式个性化计划必须满足有效基线、四技能证据、最低覆盖率、完整评分与用户确认条件。
+- Planner、Replan、Carryover 与底层正式写入口均在服务入口和确认事务内校验预期 `baselineReportId`；零任务路径不能绕过。
+- 诊断 INVALID/NEEDS_REVIEW 重放返回真实状态，不新增 Attempt、不重复调用 AI；旧诊断入口在首次设置未完成时阻断。
+- 首次向导只选择一个主学习目标并激活对应轨道；三条种子目标默认暂停，规划快照与解释统一解析主目标，不再硬编码 IELTS 或取最早 ACTIVE 目标。
+- 规划快照与 readiness 共用证据有效性判定；归档、未来、invalid/aborted、技术失败、损坏条件、非法评分和无产出依据的样本不计入，独立完成还要求明确空 `toolsAllowed`。
+
+### 就绪度、预算与计划快照
+
+- 规划快照写入真实诊断 `coverageRatio` 和基线 ID；缺失保持 `null`。readiness 哈希纳入规则版本与真实证据集合。
+- 同一 DiagnosticAttempt 与关联 Evidence 只计一个独立来源；正确率、`accuracyDelta` 与缺口方向保持真实语义。
+- Carryover 实际分钟只汇总 `StudySessionDaySplit.minutes`；DEFERRED Backlog 满 7 天回到候选并统一降为 P2，仍受单日条数与预算 25% 上限裁剪。
+- 动态预算统一为 0 分钟/休息日或 1–600 分钟；移除旧设置 240 分钟最低门槛。
+- 预览 token 绑定预算、库存、草稿、提案和基线指纹；正式快照不可变并保留确认时间、基线、Carryover 决策和评分因子。
+- 最终审查修复三项 P1：90 天周期事务内绑定已确认基线完整证据链；诊断音频删除/重试跨六类资产表核对等价物理路径；Replan 确认重新装配完整输入并以 `inputHash` 校验旧令牌。对应 24 条回归通过。
+- 后续审查继续修复草稿确认丢失 `draftId`、MONTH 父版本未进入令牌、已绑定草稿重复保存被拒、保存后旧预览未失效、周期校准失败遗留孤儿快照，以及候选优先级提升被默认评分覆盖；新增优先级回归 35/35 通过。
+
+### 隐私、存储与数据库
+
+- 新增持久化文件删除 outbox：材料/诊断录音先同事务登记，再删业务行和文件；失败进入 PENDING，可安全重试。
+- 上传/音频增加 MIME、容器、大小、时长、路径穿越、符号链接与存储根隔离回归；上传 Route 将内部存储失败映射为 HTTP 500，输入校验失败映射为 400。
+- 新增 `scripts/install-v272.mts` 与纯加法 `scripts/migrations/v2.7.2.mjs`（checksum `1aa166a81af59a4ce906a78845e4b76ca41709c77c28605412dd68d64b1beb37`）。
+- 已按用户授权归档重建本地 `prisma/dev.db`；11 类学习记录均为 0，integrity 为 `ok`、外键违规为 0。归档目录 `backups/database/v2.7.2/2026-11-27T17-43-41-857Z/`，未触碰 uploads、录音或其他数据库。
+- 新增 FirstUseState、FileDeletionRetry 两张表与 PlacementReport.confirmedAt，全库 115 → 117 表。
+
+### 测试与发布边界
+
+- 新增 ESLint 9 flat config、Playwright 1.58.2 隔离 E2E-01–08、v2.7.2 安装/迁移/质量/存储安全测试。
+- 全量 Vitest：168 文件 / 2025 用例通过；三套 TypeScript 与 ESLint 通过；迁移 2/2、备份脚本 18/18、legacy E2E 108 断言与 15 个集成测试通过。
+- Playwright E2E-01–08：8/8 通过（494.15 秒）；隔离生产 build 通过，Next.js 15.5.29 编译成功并生成 3/3 静态页。E2E-07 的真实午夜/DST 开始—结束计时链仍明确标记 NOT_COVERED。
+- Provider smoke 默认实际返回 `NOT_RUN`；当前缺少合法凭据与显式第三方外发同意，真实 Provider 保持 BLOCKED / NOT CONFIGURED，不把本地 fixture 写成真实验收。
+- 生产依赖 `npm audit --omit=dev`：6 high / 1 moderate；可用修复要求 Next 16、Prisma 7、PDF.js 6 大版本升级，未擅自执行。
+- 新增六份 v2.7.2 文档并同步 README、AGENTS、Known Limits。Playwright E2E-01–08 8/8 与隔离生产 build 已通过；真实 Provider、生产依赖和真实午夜/DST 开始—结束计时链仍未关闭，保持 NOT READY。
+
 ## v2.7.1 — 2026-11-27
 
 上线前缺口修复与发布收尾。**当前发布结论为 NOT READY FOR FIRST USE**：真实库事故未关闭，当前真实库副本的版本化迁移/回滚与真实 Provider smoke 未执行，浏览器并发、DEMOTE 与 CYCLE 分支未覆盖。

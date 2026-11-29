@@ -222,7 +222,6 @@ export async function generateMistakeReviewAction(
     }
 
     const label = `${MISTAKE_SOURCE_LABEL_ZH[mistake.sourceType as MistakeSource] ?? mistake.sourceType} · ${mistake.knowledgePoint}`;
-    // eslint-disable-next-line no-await-in-loop -- 每条错题独立写一行，量级 ≤200
     await prisma.reviewTask.create({
       data: {
         targetType: 'MISTAKE',
@@ -234,7 +233,6 @@ export async function generateMistakeReviewAction(
         estMinutes: EST_MINUTES_BY_INTERVAL.MANUAL,
       },
     });
-    // eslint-disable-next-line no-await-in-loop -- 与上一行同一条错题，保持顺序
     await prisma.mistake.update({
       where: { id: mistake.id },
       data: { nextReviewAt: dueDate },

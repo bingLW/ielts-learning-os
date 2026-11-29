@@ -15,8 +15,10 @@ import {
   deleteMaterialDir,
   extensionFromFileName,
   resolveUploadPath,
+  storageErrorCode,
   writeOriginalMaterialFile,
 } from '@/lib/storage';
+import { recordMaterialFileDeletionFailure } from '@/lib/services/fileDeletionRetry';
 import type { ActionResult } from '@/lib/types';
 import { createLocalId } from './id';
 
@@ -159,9 +161,19 @@ export async function cloneMaterialFromExisting(
       });
     });
   } catch {
-    // 事务失败：清掉落盘的副本目录，避免孤儿文件
-    deleteMaterialDir(materialId);
-    return fail<CloneMaterialData>('INTERNAL', '副本入库失败，已回滚');
+    try {
+      deleteMaterialDir(materialId);
+      return fail<CloneMaterialData>('INTERNAL', '副本入库失败，已回滚并清理文件');
+    } catch (cleanupError) {
+      console.error('material_clone_compensation_failed', { materialId, code: storageErrorCode(cleanupError) });
+      try {
+        await recordMaterialFileDeletionFailure(materialId, cleanupError);
+        return fail<CloneMaterialData>('INTERNAL', '副本入库失败，已回滚；文件清理失败，已加入重试队列');
+      } catch (queueError) {
+        console.error('material_clone_compensation_queue_failed', { materialId, code: storageErrorCode(queueError) });
+        return fail<CloneMaterialData>('INTERNAL', '副本入库失败，已回滚；文件清理与重试记录写入均失败，请检查存储与数据库状态');
+      }
+    }
   }
 
   return ok<CloneMaterialData>({

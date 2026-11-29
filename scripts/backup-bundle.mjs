@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import {
   chmodSync, closeSync, constants, existsSync,
-  fsyncSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync,
+  fsyncSync, lstatSync, linkSync, mkdirSync, mkdtempSync, openSync, readFileSync,
   readSync, readdirSync, renameSync, rmSync, statSync, writeFileSync, writeSync,
 } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
@@ -215,6 +215,132 @@ function copyUploads(source, stage) {
   }
 }
 
+const BUSINESS_REFERENCE_SPECS = Object.freeze([
+  { table: 'AudioAsset', path: 'filePath', size: 'sizeBytes', checksum: 'sha256', prefixed: false },
+  { table: 'RecordingAsset', path: 'filePath', size: 'sizeBytes', checksum: 'sha256', prefixed: false },
+  { table: 'DiagnosticAsset', path: 'storagePath', size: 'sizeBytes', checksum: 'sha256', prefixed: false },
+  { table: 'MaterialAsset', path: 'relativePath', size: 'sizeBytes', checksum: 'sha256', prefixed: false },
+  { table: 'EvidenceAttachment', path: 'fileUri', size: 'sizeBytes', checksum: 'checksum', prefixed: true },
+  { table: 'LearningOutput', path: 'uri', size: null, checksum: null, prefixed: true },
+]);
+
+function isExternalWebUrl(value) {
+  if (!/^https?:\/\//i.test(value)) return false;
+  try { return ['http:', 'https:'].includes(new URL(value).protocol); } catch { return false; }
+}
+
+/** Normalize a DB reference to a path relative to storage/uploads; URLs are not local attachments. */
+export function normalizeLocalUploadReference(value, { prefixed = false, label = '业务附件引用' } = {}) {
+  if (value === null || value === undefined) return null;
+  if (typeof value !== 'string') fail(`${label} 路径不是字符串：${JSON.stringify(value)}`);
+  if (isExternalWebUrl(value)) return null;
+  if (!value || isAbsolute(value) || /^[A-Za-z]:/.test(value)) fail(`${label} 拒绝绝对路径或空路径：${JSON.stringify(value)}`);
+  if (/^[A-Za-z][A-Za-z0-9+.-]*:/.test(value) || value.startsWith('//')) {
+    fail(`${label} 拒绝 URL/URI 作为本地附件路径：${JSON.stringify(value)}`);
+  }
+  let name = value;
+  if (prefixed && name.startsWith(`${UPLOADS_PATH}/`)) name = name.slice(UPLOADS_PATH.length + 1);
+  // 少数历史数据带有 uploads/ 前缀；其语义仍是 uploads 根目录下的相对路径。
+  if (name.startsWith('uploads/')) name = name.slice('uploads/'.length);
+  return safeRelativePath(name);
+}
+
+function assertNoSymlinkComponents(uploadsRoot, name, label) {
+  let current = uploadsRoot;
+  let rootInfo;
+  try { rootInfo = lstatSync(current); } catch (error) {
+    if (error.code === 'ENOENT') return false;
+    throw error;
+  }
+  if (rootInfo.isSymbolicLink() || !rootInfo.isDirectory()) fail(`${label} 拒绝非目录或 symlink：${current}`);
+  const parts = name.split('/');
+  for (let index = 0; index < parts.length; index += 1) {
+    current = join(current, parts[index]);
+    let info;
+    try { info = lstatSync(current); } catch (error) {
+      if (error.code === 'ENOENT') return false;
+      throw error;
+    }
+    if (info.isSymbolicLink()) fail(`${label} 路径包含 symlink：${UPLOADS_PATH}/${name}`);
+    if (index < parts.length - 1 && !info.isDirectory()) fail(`${label} 路径中间段不是目录：${UPLOADS_PATH}/${name}`);
+  }
+  return true;
+}
+
+/**
+ * Fail-closed validation of all current business attachment references.
+ * Orphans are reported only; callers decide retention and never delete them here.
+ */
+export function validateBusinessReferences(db, uploadsRoot, uploadFiles = null) {
+  let actualUploadFiles = uploadFiles;
+  if (actualUploadFiles === null) {
+    if (!pathExists(uploadsRoot)) {
+      actualUploadFiles = [];
+    } else {
+      assertNoSymlinkComponents(uploadsRoot, '', '附件校验');
+      actualUploadFiles = walkFiles(uploadsRoot, UPLOADS_PATH);
+    }
+  }
+  const files = actualUploadFiles
+    .map((name) => name.startsWith(`${UPLOADS_PATH}/`) ? relative(UPLOADS_PATH, name) : name);
+  const tables = new Set(sqliteJson(db, "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%';").map((row) => row.name));
+  const referenced = new Map();
+  const actual = new Map();
+  let referenceCount = 0;
+  for (const spec of BUSINESS_REFERENCE_SPECS) {
+    if (!tables.has(spec.table)) fail(`业务附件校验缺少必需表：${spec.table}`);
+    const columns = new Set(sqliteJson(db, `PRAGMA table_info(${quoteIdentifier(spec.table)});`).map((row) => row.name));
+    const requiredColumns = [spec.path, spec.size, spec.checksum].filter(Boolean);
+    for (const column of requiredColumns) {
+      if (!columns.has(column)) fail(`业务附件校验缺少必需列：${spec.table}.${column}`);
+    }
+    const selected = ['rowid AS "__rowid"', `${quoteIdentifier(spec.path)} AS "__path"`];
+    if (spec.size) selected.push(`${quoteIdentifier(spec.size)} AS "__size"`);
+    if (spec.checksum) selected.push(`${quoteIdentifier(spec.checksum)} AS "__checksum"`);
+    const rows = sqliteJson(db, `SELECT ${selected.join(',')} FROM ${quoteIdentifier(spec.table)};`);
+    for (const row of rows) {
+      const label = `${spec.table}.${row.__rowid ?? '(unknown)'}.${spec.path}`;
+      const name = normalizeLocalUploadReference(row.__path, { prefixed: spec.prefixed, label });
+      if (name === null) continue;
+      referenceCount += 1;
+      referenced.set(name, (referenced.get(name) ?? 0) + 1);
+      const exists = assertNoSymlinkComponents(uploadsRoot, name, label);
+      if (!exists) fail(`业务附件引用文件不存在：${label} -> ${UPLOADS_PATH}/${name}`);
+      const path = join(uploadsRoot, name);
+      assertRegular(path, `${UPLOADS_PATH}/${name}`);
+      if (!actual.has(name)) actual.set(name, hashFile(path));
+      const info = actual.get(name);
+      if (row.__size !== null && row.__size !== undefined) {
+        if (!Number.isSafeInteger(row.__size) || row.__size < 0) fail(`业务附件引用 size 无效：${label}`);
+        if (row.__size !== info.size) fail(`业务附件引用大小不一致：${label}（库=${row.__size}，文件=${info.size}）`);
+      }
+      if (row.__checksum !== null && row.__checksum !== undefined && row.__checksum !== '') {
+        if (typeof row.__checksum !== 'string' || !/^[a-f0-9]{64}$/i.test(row.__checksum)) {
+          fail(`业务附件引用 checksum 非空但不是 sha256：${label}`);
+        }
+        if (row.__checksum.toLowerCase() !== info.sha256) fail(`业务附件引用 sha256 不符：${label}`);
+      }
+    }
+  }
+  const knownFiles = new Set(files);
+  for (const name of referenced.keys()) {
+    if (!knownFiles.has(name)) fail(`业务附件引用不在 uploads 文件清单中：${UPLOADS_PATH}/${name}`);
+  }
+  const orphanFiles = [...knownFiles].filter((name) => !referenced.has(name)).sort(compareText).map((name) => {
+    const path = join(uploadsRoot, name);
+    assertNoSymlinkComponents(uploadsRoot, name, 'orphan');
+    const info = assertRegular(path, `${UPLOADS_PATH}/${name}`);
+    return { path: name, size: info.size };
+  });
+  return { referenceCount, referencedFiles: [...referenced.keys()].sort(compareText), orphanCount: orphanFiles.length, orphanFiles };
+}
+
+function logAttachmentReport(report, verified = false) {
+  const prefix = verified ? 'VERIFIED' : 'CHECKED';
+  console.log(`${prefix} attachments references=${report.referenceCount} referenced_files=${report.referencedFiles.length} orphans=${report.orphanCount}`);
+  for (const orphan of report.orphanFiles) console.log(`ORPHAN ${UPLOADS_PATH}/${orphan.path} size=${orphan.size}`);
+}
+
 function captureDatabase(db) {
   assertRegular(db);
   const integrity = sqlite(db, 'PRAGMA integrity_check;');
@@ -276,6 +402,7 @@ function makeManifest(stage, createdAt, sourceDb) {
   copyRegular(sourceDb, db);
   const database = captureDatabase(db);
   const uploadFiles = walkFiles(join(stage, UPLOADS_PATH), UPLOADS_PATH);
+  const attachmentConsistency = validateBusinessReferences(db, join(stage, UPLOADS_PATH), uploadFiles);
   const paths = [DATABASE_PATH, ...uploadFiles].sort();
   if (paths.length + 2 > limits.entries) fail('bundle 条目数超过上限');
   const files = {};
@@ -292,6 +419,7 @@ function makeManifest(stage, createdAt, sourceDb) {
     formatVersion: FORMAT_VERSION, createdAt, appVersion: versions.appVersion,
     schemaVersion: versions.schemaVersion, database: { path: DATABASE_PATH, ...database },
     uploads: { path: UPLOADS_PATH, empty: uploadFiles.length === 0, fileCount: uploadFiles.length },
+    attachmentConsistency,
     appMigrations: database.appMigrations, totalBytes: total, fileCount: paths.length, files,
   };
 }
@@ -360,16 +488,21 @@ function checksumText(manifest, manifestBytes) {
 }
 function createBundle(options) {
   const stage = mkdtempSync('/tmp/ielts-backup-create-');
+  const output = resolve(options.output);
+  let publishStage;
+  let publishedArchive = false;
   try {
     chmodSync(stage, 0o700);
+    publishStage = mkdtempSync(join(dirname(output), '.ielts-backup-publish-'));
+    chmodSync(publishStage, 0o700);
     copyUploads(options.uploads, stage);
     const manifest = makeManifest(stage, options.createdAt, options.db);
     const manifestBytes = Buffer.from(`${JSON.stringify(manifest, null, 2)}\n`);
     if (manifestBytes.length > MAX_MANIFEST_BYTES) fail('manifest 超过大小上限');
     const checksums = Buffer.from(checksumText(manifest, manifestBytes));
-    const output = options.output;
-    if (existsSync(output)) fail(`输出已存在，拒绝覆盖：${output}`);
-    const fd = openSync(output, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
+    if (existsSync(output)) fail(`输出已存在，拒绝覆盖：${options.output}`);
+    const temporaryArchive = join(publishStage, 'bundle.tar');
+    const fd = openSync(temporaryArchive, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
     try {
       for (const name of Object.keys(manifest.files).sort()) appendTarFile(fd, name, join(stage, name));
       writeAll(fd, tarHeader(MANIFEST_PATH, manifestBytes.length));
@@ -383,22 +516,38 @@ function createBundle(options) {
       writeAll(fd, Buffer.alloc(BLOCK * 2));
       fsyncSync(fd);
     } finally { closeSync(fd); }
-    const archive = hashFile(output);
+    const archive = hashFile(temporaryArchive);
     if (archive.size > limits.bundle) fail('bundle 超过整体大小上限');
     const sidecar = `${output}.sha256`;
+    const temporarySidecar = join(publishStage, 'bundle.tar.sha256');
     const checksumName = options.checksum_name || basename(output);
-    writeFileSync(sidecar, `${archive.sha256}  ${checksumName}\n`, { flag: 'wx', mode: 0o600 });
-    // 发布前按真实恢复路径再完整自检一次；临时输出名与最终名不同，因此显式传最终名。
+    writeFileSync(temporarySidecar, `${archive.sha256}  ${checksumName}\n`, { flag: 'wx', mode: 0o600 });
     const verifyState = join(stage, '.verify-state.json');
     try {
-      prepare({ bundle: output, checksums: sidecar, state: verifyState, allow_version_mismatch: true, bundle_name: checksumName });
+      prepare({ bundle: temporaryArchive, checksums: temporarySidecar, state: verifyState, allow_version_mismatch: false, bundle_name: checksumName });
     } finally { cleanupState(verifyState); rmSync(verifyState, { force: true }); }
+    linkSync(temporaryArchive, output);
+    publishedArchive = true;
+    try {
+      linkSync(temporarySidecar, sidecar);
+    } catch (error) {
+      rmSync(output, { force: true });
+      publishedArchive = false;
+      throw error;
+    }
     console.log(`MANIFEST format=${FORMAT_VERSION} app=${manifest.appVersion} schema=${manifest.schemaVersion} migrations=${manifest.appMigrations.map((row) => row.version).join(',')}`);
     console.log(`FILES ${manifest.fileCount} bytes=${manifest.totalBytes}`);
     console.log(`UPLOADS files=${manifest.uploads.fileCount} empty=${manifest.uploads.empty}`);
+    logAttachmentReport(manifest.attachmentConsistency);
     console.log(`ARCHIVE_SHA256 ${archive.sha256}`);
     console.log(`KEY_ROWS ${Object.entries(manifest.database.rowCounts).filter(([name]) => ['stage', 'stageacceptanceitem', 'resource', 'studysession', 'appmigration'].includes(name.toLowerCase())).map(([name, count]) => `${name}=${count}`).join(' ')}`);
-  } finally { rmSync(stage, { recursive: true, force: true }); }
+  } catch (error) {
+    if (publishedArchive) rmSync(output, { force: true });
+    throw error;
+  } finally {
+    if (publishStage) rmSync(publishStage, { recursive: true, force: true });
+    rmSync(stage, { recursive: true, force: true });
+  }
 }
 
 function verifyOverallChecksum(bundle, checksumFile, expectedName = basename(bundle)) {
@@ -481,6 +630,27 @@ function readTarEntry(bundle, entry) {
   const fd = openSync(bundle, constants.O_RDONLY | constants.O_NOFOLLOW);
   try { return readAt(fd, entry.size, entry.offset); } finally { closeSync(fd); }
 }
+function validateAttachmentConsistencyReport(value) {
+  if (value === undefined) return;
+  if (!value || typeof value !== 'object' || Array.isArray(value)
+    || !Number.isSafeInteger(value.referenceCount) || value.referenceCount < 0
+    || !Array.isArray(value.referencedFiles)
+    || !Number.isSafeInteger(value.orphanCount) || value.orphanCount < 0
+    || !Array.isArray(value.orphanFiles) || value.orphanCount !== value.orphanFiles.length) {
+    fail('manifest 附件一致性报告无效');
+  }
+  const referenced = value.referencedFiles.map((name) => safeRelativePath(name));
+  if (new Set(referenced).size !== referenced.length || JSON.stringify(referenced) !== JSON.stringify(value.referencedFiles)) {
+    fail('manifest 附件引用文件清单重复或未排序');
+  }
+  let previous = '';
+  for (const orphan of value.orphanFiles) {
+    if (!orphan || typeof orphan !== 'object' || !Number.isSafeInteger(orphan.size) || orphan.size < 0) fail('manifest 孤儿文件元数据无效');
+    const name = safeRelativePath(orphan.path);
+    if (referenced.includes(name) || compareText(name, previous) <= 0) fail('manifest 孤儿文件清单含已引用/重复/未排序路径');
+    previous = name;
+  }
+}
 function validateManifest(value) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) fail('manifest 不是对象');
   if (value.formatVersion !== FORMAT_VERSION || !Number.isSafeInteger(value.schemaVersion) || value.schemaVersion < 1) fail('manifest format/schemaVersion 无效');
@@ -518,6 +688,7 @@ function validateManifest(value) {
   }
   if (total > limits.total || Object.keys(value.files).length + 2 > limits.entries) fail('manifest 文件清单超过上限');
   if (value.totalBytes !== total || value.fileCount !== Object.keys(value.files).length) fail('manifest 总大小/文件数不一致');
+  validateAttachmentConsistencyReport(value.attachmentConsistency);
   return value;
 }
 function parseChecksums(bytes, manifest, manifestBytes) {
@@ -594,12 +765,18 @@ function prepare(options) {
       } else extractVerifiedFile(options.bundle, entry, stage, manifest.files[entry.name]);
     }
     verifyTree(stage, manifest);
+    if (manifest.uploads.empty) mkdirSync(join(stage, UPLOADS_PATH), { recursive: true, mode: 0o700 });
     const database = databaseMetadata(join(stage, DATABASE_PATH), manifest);
+    const attachmentConsistency = validateBusinessReferences(join(stage, DATABASE_PATH), join(stage, UPLOADS_PATH));
+    if (manifest.attachmentConsistency !== undefined
+      && JSON.stringify(manifest.attachmentConsistency) !== JSON.stringify(attachmentConsistency)) {
+      fail('manifest 附件一致性报告与 DB/uploads 实际校验不一致');
+    }
     verifyInstalledVersions(manifest, options.allow_version_mismatch);
     const state = {
       formatVersion: FORMAT_VERSION, stageDir: stage, bundle: resolve(options.bundle),
       checksums: resolve(options.checksums), archiveSha256: archive.sha256,
-      createdAt: new Date().toISOString(), manifest,
+      createdAt: new Date().toISOString(), manifest, attachmentConsistency,
     };
     writeFileSync(options.state, `${JSON.stringify(state)}\n`, { mode: 0o600 });
     console.log('VERIFIED manifest/checksums/tar-paths=ok');
@@ -607,6 +784,7 @@ function prepare(options) {
     console.log('VERIFIED sqlite_integrity=ok sqlite_foreign_keys=0');
     console.log(`VERIFIED app=${manifest.appVersion} schema=${manifest.schemaVersion} migrations=${manifest.appMigrations.map((row) => row.version).join(',')}`);
     console.log(`VERIFIED uploads_files=${manifest.uploads.fileCount} uploads_empty=${manifest.uploads.empty}`);
+    logAttachmentReport(attachmentConsistency, true);
     console.log(`VERIFIED files=${manifest.fileCount} bytes=${manifest.totalBytes} tables=${Object.keys(database.rowCounts).length} rows=${Object.values(database.rowCounts).reduce((a, b) => a + b, 0)}`);
     console.log(`VERIFIED key_rows ${Object.entries(database.rowCounts).filter(([name]) => ['stage', 'stageacceptanceitem', 'resource', 'studysession', 'appmigration'].includes(name.toLowerCase())).map(([name, count]) => `${name}=${count}`).join(' ')}`);
   } catch (error) { rmSync(stage, { recursive: true, force: true }); throw error; }
@@ -621,7 +799,8 @@ function readState(path) {
   const manifest = validateManifest(state.manifest);
   verifyTree(stage, manifest);
   databaseMetadata(join(stage, DATABASE_PATH), manifest);
-  return { ...state, stageDir: stage, manifest };
+  const attachmentConsistency = validateBusinessReferences(join(stage, DATABASE_PATH), join(stage, UPLOADS_PATH));
+  return { ...state, stageDir: stage, manifest, attachmentConsistency };
 }
 function isEmptyDirectory(path) { return readdirSync(path).length === 0; }
 function checkTarget(target, overwrite) {
@@ -815,7 +994,9 @@ function main() {
   } else if (command === 'cleanup') cleanupState(options.state);
   else fail(`未知命令：${command || '(missing)'}`);
 }
-try { main(); } catch (error) {
-  console.error(`错误：${error.message}`);
-  process.exitCode = 1;
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  try { main(); } catch (error) {
+    console.error(`错误：${error.message}`);
+    process.exitCode = 1;
+  }
 }

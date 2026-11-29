@@ -7,7 +7,7 @@
 
 import { useCallback, useRef, useState } from 'react';
 import type { AudioAssetDto, ListeningExerciseDto, TranscriptDto } from '@/lib/queries/listening';
-import { LISTENING_MODE_LABELS_ZH, LISTENING_MODES, type ListeningMode } from '@/lib/constants';
+import { LISTENING_MODE_LABELS_ZH, type ListeningMode } from '@/lib/constants';
 import { AssetDeleteButton } from './AssetDeleteButton';
 
 interface Props {

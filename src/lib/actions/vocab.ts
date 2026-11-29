@@ -240,7 +240,6 @@ export async function submitVocabQuizAction(raw: unknown): Promise<
 
     if (input.applyMastery !== false) {
       for (const item of items) {
-        // eslint-disable-next-line no-await-in-loop -- 每个单词一行更新，量级 ≤100
         await tx.vocabWord.update({
           where: { id: item.wordId },
           data: {
@@ -265,7 +264,6 @@ export async function submitVocabQuizAction(raw: unknown): Promise<
     for (const item of items) {
       const key = `${item.wordId}|D7|${nextReviewAt}`;
       if (existingKeys.has(key)) continue;
-      // eslint-disable-next-line no-await-in-loop -- 逐条创建复习点，量级 ≤100
       await tx.reviewTask.create({
         data: {
           targetType: 'VOCAB_WORD',

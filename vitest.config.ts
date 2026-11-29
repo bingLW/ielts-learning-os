@@ -4,7 +4,7 @@ import { defineConfig } from 'vitest/config';
 export default defineConfig({
   test: {
     globalSetup: ['./vitest.globalSetup.ts'],
-    exclude: ['**/node_modules/**', '**/.git/**', '**/.next/**', 'scripts/__tests__/**'],
+    exclude: ['**/node_modules/**', '**/.git/**', '**/.next/**', 'scripts/__tests__/**', 'e2e/**'],
   },
   resolve: {
     alias: {

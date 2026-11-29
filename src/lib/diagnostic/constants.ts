@@ -5,7 +5,7 @@
  */
 
 export const DIAGNOSTIC_BLUEPRINT_CODE = 'diag-core';
-export const DIAGNOSTIC_BLUEPRINT_VERSION = '1.0';
+export const DIAGNOSTIC_BLUEPRINT_VERSION = '1.1';
 
 export const DIAGNOSTIC_SKILLS = [
   'LISTENING',
@@ -109,8 +109,8 @@ export const DIAG_ATTEMPT_STATUS_LABEL_ZH: Record<DiagAttemptStatus, string> = {
   NEEDS_REVIEW: '待人工/补测',
 };
 
-/** 每个技能最多做几道客观题（含升降难度），防止无限追题。 */
-export const DIAG_MAX_ATTEMPTS_PER_SKILL = 2;
+/** 每个技能最多做三道客观题：基础题 + 两次难度验证，覆盖不同构念后停止。 */
+export const DIAG_MAX_ATTEMPTS_PER_SKILL = 3;
 
 /** 置信度阈值：样本数达到这些值且结果一致时才允许相应的置信度。 */
 export const DIAG_SAMPLES_MEDIUM = 2;

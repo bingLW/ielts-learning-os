@@ -49,7 +49,7 @@ function explicitDays(dayAt: (offset: number) => ExplicitDay): EffectiveBudget[]
       daily: {
         id: `budget-${offset}`,
         plannedAvailableMinutes: day.minutes,
-        isRestDay: day.isRestDay ?? false,
+        isRestDay: day.isRestDay ?? day.minutes === 0,
         tierCode: day.isRestDay ? 'REST' : 'CUSTOM',
         budgetType: day.isRestDay ? 'REST_DAY' : 'CUSTOM',
         source: day.source ?? 'USER',

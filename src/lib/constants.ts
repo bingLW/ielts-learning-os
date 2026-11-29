@@ -19,7 +19,6 @@ import type {
   AssessorType,
   AssistanceLevel,
   BarrierStatus,
-  BatchReviewOp,
   CefrLevel,
   CoachStep,
   CyclePhaseCode,

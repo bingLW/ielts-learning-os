@@ -18,7 +18,7 @@ vi.mock('next/cache', () => ({
   revalidateTag: vi.fn(),
 }));
 
-const { prisma, cleanup } = await createTestDb();
+const { prisma, cleanup } = await createTestDb({ connectionLimit: 2 });
 
 const { deleteMaterialWithCascade } = await import('@/lib/services/materialDeletion');
 

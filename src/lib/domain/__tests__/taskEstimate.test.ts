@@ -14,7 +14,7 @@ describe('P1-1 任务估时区间与历史校准', () => {
       maxMinutes: 26,
       basis: 'ESTIMATE',
       modelVersion: 'estimate-range-v2.7.1',
-      ruleVersion: 'v2.7.1',
+      ruleVersion: 'v2.7.2',
       sampleCount: 0,
       calibrationKey: null,
     });
@@ -42,7 +42,7 @@ describe('P1-1 任务估时区间与历史校准', () => {
       maxMinutes: 30,
       basis: 'CALIBRATED',
       modelVersion: 'estimate-range-v2.7.1',
-      ruleVersion: 'v2.7.1',
+      ruleVersion: 'v2.7.2',
       sampleCount: 3,
       calibrationKey: 'skill:READING',
     });

@@ -29,6 +29,7 @@ vi.mock('@/lib/domain/taskProposal', async (importOriginal) => {
 });
 
 import { createTestDb } from '@/lib/__tests__/helpers/testDb';
+import { createDiagnosticBaselineFixture } from '@/lib/__tests__/helpers/diagnosticBaseline';
 
 const { prisma } = await createTestDb();
 
@@ -40,6 +41,7 @@ const STAGE_ID = 'stage-q6';
 const MATERIAL_ID = 'material-q6';
 
 beforeAll(async () => {
+  await createDiagnosticBaselineFixture(prisma, { active: true });
   await prisma.stage.create({
     data: {
       id: STAGE_ID,

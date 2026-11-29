@@ -569,7 +569,7 @@ describe('① 8 源各造 1 条 → 归一后字段齐全', () => {
         maxMinutes: 4,
         basis: 'ESTIMATE',
         modelVersion: 'estimate-range-v2.7.1',
-        ruleVersion: 'v2.7.1',
+        ruleVersion: 'v2.7.2',
       },
       question: {
         taskType: 'MCQ',

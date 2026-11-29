@@ -8,7 +8,7 @@
 import { AI_ENGINE_DEFAULTS, AI_HINT_MAX_LEVEL } from '@/lib/constants';
 import { loadEngineConfig } from '@/lib/ai/config';
 import { budgetConfigFrom, budgetWindows, evaluateBudget } from '@/lib/ai/meter';
-import { businessToday, getBusinessTimezone } from '@/lib/businessTime';
+import { businessToday } from '@/lib/businessTime';
 import { lastNDays, toBusinessDate } from '@/lib/date';
 import { prisma } from '@/lib/prisma';
 
@@ -85,12 +85,12 @@ export async function getAiSessionDetail(sessionId: string) {
     };
   };
 
-  const { turns: _rawTurns, ...sessionSummary } = session;
+  const { turns, ...sessionSummary } = session;
 
   return {
     // 会话标量单独返回，不再携带原始 turns，避免调用方把未脱敏的结构化答案带到客户端。
     session: sessionSummary,
-    turns: session.turns.map(({ structuredJson, feedback, ...rest }) => ({
+    turns: turns.map(({ structuredJson, feedback, ...rest }) => ({
       ...rest,
       structured:
         rest.kind === 'DRILL'

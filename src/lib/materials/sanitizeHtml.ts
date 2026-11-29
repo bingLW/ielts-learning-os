@@ -254,7 +254,6 @@ export function sanitizeHtml(html: string, options: SanitizeOptions = {}): Sanit
     }
 
     const closing = rawTag.startsWith('/');
-    const selfClosing = rawTag.endsWith('/');
     const nameMatch = /^\/?\s*([A-Za-z][A-Za-z0-9:._-]*)/.exec(rawTag);
     const name = (nameMatch?.[1] ?? '').toLowerCase();
     if (!name) {

@@ -1,11 +1,12 @@
 import { addDays } from '@/lib/date';
 import { createTestDb } from '@/lib/__tests__/helpers/testDb';
+import { createDiagnosticBaselineFixture } from '@/lib/__tests__/helpers/diagnosticBaseline';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn(), revalidateTag: vi.fn() }));
 
 const { prisma, cleanup } = await createTestDb();
-const { generatePlanPreviewAction, confirmPlanVersionAction } = await import('@/lib/actions/planner');
+const { generatePlanPreviewAction, confirmPlanVersionAction, promoteCandidateAction } = await import('@/lib/actions/planner');
 const { buildPlanningSnapshot } = await import('@/lib/services/planningSnapshot');
 
 const STAGE_ID = 'stage-proposal';
@@ -46,6 +47,7 @@ beforeEach(async () => {
   await prisma.placementReport.deleteMany();
   await prisma.diagnosticSession.deleteMany();
   await prisma.dailyBudget.deleteMany();
+  await prisma.firstUseState.deleteMany();
 });
 
 afterAll(async () => {
@@ -69,20 +71,13 @@ function tasksJson(tasks = [TASK_37, TASK_18]) {
 }
 
 async function createProposal(asOfDate: string, tasks = [TASK_37, TASK_18]) {
-  const session = await prisma.diagnosticSession.create({
-    data: { id: `session-${asOfDate}`, status: 'COMPLETED' },
-  });
-  const report = await prisma.placementReport.create({
-    data: {
-      sessionId: session.id,
-      summary: '提案集成测试报告',
-      createdAt: new Date(`${asOfDate}T00:00:00.000Z`),
-    },
+  const fixture = await createDiagnosticBaselineFixture(prisma, {
+    active: true, createdAt: new Date(`${asOfDate}T00:00:00.000Z`),
   });
   return prisma.planProposal.create({
     data: {
       id: `proposal-${asOfDate}`,
-      reportId: report.id,
+      reportId: fixture.reportId,
       horizonDays: 7,
       tasksJson: tasksJson(tasks),
     },
@@ -208,13 +203,34 @@ describe('诊断提案进入统一 Planner', () => {
     expect(decision.meta.evidenceRefs).toEqual([TASK_37.evidenceRef]);
   });
 
+  it('未被正式版本引用的草案候选仍可提升优先级', async () => {
+    const snapshot = await prisma.planningSnapshot.create({ data: {
+      purpose: 'GENERATE', asOfDate: '2026-11-28', inputHash: `mutable-${Date.now()}`,
+      ruleVersion: 'v2.7.2', budgetJson: '{}', configJson: '{}',
+    } });
+    const candidate = await prisma.taskCandidate.create({ data: {
+      snapshotId: snapshot.id, sourceKind: 'REVIEW', sourceRef: 'mutable-review', candidateKey: 'review:mutable-review',
+      module: 'READING', targetSkill: 'READING', title: '草案复习', estMinutes: 5,
+    } });
+    await prisma.taskPriorityDecision.create({ data: {
+      candidateId: candidate.id, snapshotId: snapshot.id, weightsVersion: 'test', factorsJson: '{}',
+      score: 0.5, priority: 'P3', rationale: '测试草案',
+    } });
+    expect((await promoteCandidateAction({ candidateId: candidate.id, priority: 'P0' })).ok).toBe(true);
+    expect((await prisma.taskPriorityDecision.findUniqueOrThrow({ where: { candidateId: candidate.id } })).priority).toBe('P0');
+  });
+
   it('确认事务写入正式计划并激活草案，标题、理由、证据引用与总分钟保持可审计', async () => {
     const asOfDate = '2026-11-28';
     await setupDate(asOfDate);
     const proposal = await createProposal(asOfDate);
+    await prisma.firstUseState.create({ data: { id: 1, status: 'IN_PROGRESS', currentStep: 'PLAN' } });
     const preview = await generatePlanPreviewAction(input(asOfDate, proposal.id));
     expect(preview.ok).toBe(true);
     if (!preview.ok) return;
+    expect(await prisma.firstUseState.findUniqueOrThrow({ where: { id: 1 } })).toMatchObject({
+      status: 'IN_PROGRESS', currentStep: 'PLAN', completedAt: null,
+    });
 
     const confirmed = await confirmPlanVersionAction({
       ...input(asOfDate, proposal.id),
@@ -227,6 +243,9 @@ describe('诊断提案进入统一 Planner', () => {
     const activated = await prisma.planProposal.findUniqueOrThrow({ where: { id: proposal.id } });
     expect(activated.status).toBe('ACTIVE');
     expect(activated.activatedAt).not.toBeNull();
+    expect(await prisma.firstUseState.findUniqueOrThrow({ where: { id: 1 } })).toMatchObject({
+      status: 'COMPLETED', currentStep: 'COMPLETED', completedAt: expect.any(Date),
+    });
     const written = await prisma.planTask.findMany({
       where: { planVersion: confirmed.data.version },
       orderBy: [{ planDate: 'asc' }, { sortOrder: 'asc' }],
@@ -244,6 +263,17 @@ describe('诊断提案进入统一 Planner', () => {
     expect(written.some((task) => task.note?.includes(TASK_37.reason))).toBe(true);
     expect(parsed.map((decision) => decision.candidateMeta.diagnosticProposal.userReason))
       .toEqual(expect.arrayContaining([TASK_37.reason, TASK_18.reason]));
+
+    const confirmedSnapshotId = (await prisma.planVersion.findUniqueOrThrow({ where: { id: confirmed.data.versionId } })).snapshotId;
+    expect(confirmedSnapshotId).not.toBeNull();
+    const candidate = await prisma.taskCandidate.findFirstOrThrow({
+      where: { snapshotId: confirmedSnapshotId! },
+      include: { decision: true },
+    });
+    const promoted = await promoteCandidateAction({ candidateId: candidate.id, priority: 'P0' });
+    expect(promoted).toMatchObject({ ok: false, code: 'CONFLICT', error: expect.stringContaining('正式计划版本引用') });
+    expect((await prisma.taskPriorityDecision.findUniqueOrThrow({ where: { candidateId: candidate.id } })).priority)
+      .toBe(candidate.decision!.priority);
   });
 
   it('草案修改或已启用后，旧预览确认返回 CONFLICT 且不写计划', async () => {
@@ -300,7 +330,7 @@ describe('诊断提案进入统一 Planner', () => {
     expect(stale.ok).toBe(false);
     if (!stale.ok) expect(stale.code).toBe('PRECONDITION');
 
-    await prisma.placementReport.update({ where: { sessionId: `session-${asOfDate}` }, data: { status: 'SUPERSEDED' } });
+    await prisma.placementReport.update({ where: { id: proposal.reportId }, data: { status: 'SUPERSEDED' } });
     const superseded = await generatePlanPreviewAction(input(asOfDate, proposal.id));
     expect(superseded.ok).toBe(false);
     if (!superseded.ok) expect(superseded.code).toBe('PRECONDITION');
@@ -337,6 +367,43 @@ describe('诊断提案进入统一 Planner', () => {
     expect((await prisma.planProposal.findUniqueOrThrow({ where: { id: proposal.id } })).status).toBe('DRAFT');
   });
 
+  it('首次确认未明确同意时不得激活 S0，明确同意后才写计划并激活阶段', async () => {
+    const asOfDate = '2026-12-06';
+    await setupDate(asOfDate, 20);
+    await createDiagnosticBaselineFixture(prisma, { active: true });
+    await prisma.reviewTask.create({
+      data: {
+        id: 'stage-consent-review', targetType: 'VOCAB_WORD', targetId: 'stage-consent-word',
+        targetLabel: '阶段确认回归复习', intervalCode: 'D1', dueDate: asOfDate, estMinutes: 5,
+      },
+    });
+    await prisma.stage.update({ where: { id: STAGE_ID }, data: { code: 'S0_PREP', nameZh: '准备阶段', status: 'NOT_STARTED', profileCode: 'PREPARATION' } });
+    try {
+      const preview = await generatePlanPreviewAction({ purpose: 'GENERATE', asOfDate, horizonDays: 7, stageId: STAGE_ID, allowAi: false });
+      expect(preview.ok, preview.ok ? undefined : preview.error).toBe(true);
+      if (!preview.ok) return;
+      const rejected = await confirmPlanVersionAction({
+        purpose: 'GENERATE', asOfDate, horizonDays: 7, stageId: STAGE_ID,
+        snapshotId: preview.data.snapshotId, previewToken: preview.data.previewToken,
+      });
+      expect(rejected.ok).toBe(false);
+      if (!rejected.ok) expect(rejected.error).toContain('明确同意激活');
+      expect(await prisma.planTask.count()).toBe(0);
+      expect(await prisma.planVersion.count()).toBe(0);
+      expect(await prisma.stage.findUniqueOrThrow({ where: { id: STAGE_ID } })).toMatchObject({ status: 'NOT_STARTED', startedAt: null });
+
+      const confirmed = await confirmPlanVersionAction({
+        purpose: 'GENERATE', asOfDate, horizonDays: 7, stageId: STAGE_ID, confirmStageActivation: true,
+        snapshotId: preview.data.snapshotId, previewToken: preview.data.previewToken,
+      });
+      expect(confirmed.ok, confirmed.ok ? undefined : confirmed.error).toBe(true);
+      expect(await prisma.stage.findUniqueOrThrow({ where: { id: STAGE_ID } })).toMatchObject({ status: 'ACTIVE', startedAt: asOfDate });
+      expect(await prisma.planTask.count()).toBeGreaterThan(0);
+    } finally {
+      await prisma.stage.update({ where: { id: STAGE_ID }, data: { code: 'S3_B1_IELTS', nameZh: '提案集成阶段', status: 'ACTIVE', profileCode: null, startedAt: null } });
+    }
+  });
+
   it('预览后诊断报告被取代时确认返回 CONFLICT 且不写计划', async () => {
     const asOfDate = '2026-12-05';
     await setupDate(asOfDate, 20);
@@ -345,7 +412,7 @@ describe('诊断提案进入统一 Planner', () => {
     expect(preview.ok).toBe(true);
     if (!preview.ok) return;
     await prisma.placementReport.update({
-      where: { sessionId: `session-${asOfDate}` },
+      where: { id: proposal.reportId },
       data: { status: 'SUPERSEDED' },
     });
     const confirmed = await confirmPlanVersionAction({

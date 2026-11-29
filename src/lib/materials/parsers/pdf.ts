@@ -105,7 +105,7 @@ export async function extractPdfPages(
   }
 }
 
-export interface PdfParserDeps extends PdfExtractDeps {}
+export type PdfParserDeps = PdfExtractDeps;
 
 /** 构造 PDF 解析器（默认依赖真实 pdfjs；单测可注入假 document）。 */
 export function createPdfParser(deps: PdfExtractDeps = {}): MaterialParser {

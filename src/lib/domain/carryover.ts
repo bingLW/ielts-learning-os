@@ -53,6 +53,8 @@ export interface CarryoverInput {
   ruleMaxMoves?: number;
 }
 
+export const BACKLOG_ROTATION_DAYS = 7;
+
 export interface CarryoverResult {
   decisions: { taskId: string; verdict: CarryoverVerdict; overdueDays: number }[];
   promotedCount: number;
@@ -87,6 +89,7 @@ export interface CarryoverDecisionView {
 export interface CarryoverPreview {
   asOfDate: string;
   budgetMinutes: number;
+  baselineReportId: string | null;
   fingerprint: string;
   decisions: CarryoverDecisionView[];
   promotedCount: number;
@@ -163,6 +166,22 @@ export function carryoverPolicy(input: CarryoverInput): CarryoverResult {
         verdict: {
           action: 'ABANDON',
           reason: `已顺延 ${task.movedCount} 次达上限，建议放弃或拆成更小任务`,
+        },
+        overdueDays,
+        plannedMinutes,
+        priority: task.priority,
+      });
+      continue;
+    }
+
+    // C1b：已在 Backlog 的任务按周轮换回候选池，避免反复计数后静默消失。
+    if (task.status === 'DEFERRED' && overdueDays >= BACKLOG_ROTATION_DAYS) {
+      drafts.push({
+        taskId: task.taskId,
+        verdict: {
+          action: 'DEMOTE',
+          toPriority: 'P2',
+          reason: `已在 Backlog 等待 ${overdueDays} 天，按周轮换重新纳入候选`,
         },
         overdueDays,
         plannedMinutes,

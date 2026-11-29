@@ -13,10 +13,11 @@ import {
   type RetestOutcome,
   type SkillCoverage,
 } from '@/lib/domain/readiness';
+import { retestEvidenceType } from '@/lib/domain/retest';
 import { DIAGNOSTIC_BLUEPRINT_CODE, levelIndex } from '@/lib/diagnostic/constants';
-import { endOfBusinessDay, toBusinessDate } from '@/lib/date';
+import { endOfBusinessDay, toBusinessDate, toUtcInstant } from '@/lib/date';
 import { fail, ok } from '@/lib/result';
-import type { ActionResult } from '@/lib/types';
+import type { ActionResult, RetestType } from '@/lib/types';
 
 const OFFICIAL_SKILLS = ['LISTENING', 'READING', 'SPEAKING', 'WRITING'] as const;
 const OFFICIAL_SKILL_SET = new Set<string>(OFFICIAL_SKILLS);
@@ -51,26 +52,33 @@ function parseObject(raw: string | null): Record<string, unknown> {
 function text(value: unknown): string | null {
   return typeof value === 'string' && value.trim().length > 0 ? value.trim() : null;
 }
-function technicalFailure(raw: string | null): string | null {
+export function technicalFailureReason(raw: string | null): string | null {
   const value = parseObject(raw);
   if (value.technicalFailed === true || value.status === 'INVALID' || value.failed === true) {
     return text(value.reason) ?? '技术失败';
   }
   return null;
 }
-function independent(assistanceLevel: string, condition: Record<string, unknown>): boolean {
-  if (assistanceLevel !== 'A0') return false;
-  const tools = condition.toolsAllowed;
-  return !Array.isArray(tools) || tools.length === 0;
+function conditionError(raw: string | null, condition: Record<string, unknown>): string | null {
+  if (raw) {
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return 'conditionJson 不是有效对象';
+    } catch {
+      return 'conditionJson 损坏';
+    }
+  }
+  if ('toolsAllowed' in condition && !Array.isArray(condition.toolsAllowed)) return 'toolsAllowed 条件损坏';
+  return null;
 }
 function contextChanged(parent: Record<string, unknown>, current: Record<string, unknown>): boolean {
   const parentPrompt = text(parent.prompt);
   const parentMaterial = text(parent.materialSource);
   const currentPrompt = text(current.prompt);
   const currentMaterial = text(current.materialSource);
+  if (parentMaterial && currentMaterial) return parentMaterial !== currentMaterial;
   if (!parentPrompt || !currentPrompt) return false;
-  if (currentPrompt === parentPrompt) return false;
-  return currentMaterial !== parentMaterial || currentPrompt !== parentPrompt;
+  return parentPrompt !== currentPrompt;
 }
 function evidenceSubskill(condition: Record<string, unknown>, dimensions: Record<string, unknown>): string | null {
   return text(dimensions.subskill) ?? text(condition.subskill);
@@ -102,7 +110,7 @@ interface SourceObservation {
   observedDirections: ('MEETS' | 'BELOW')[];
 }
 
-interface EvidenceRow {
+export interface EvidenceValidityRow {
   id: string;
   skill: string;
   evidenceType: string;
@@ -110,6 +118,7 @@ interface EvidenceRow {
   score: number | null;
   scoreReason: string | null;
   outputText: string | null;
+  evidenceAnchor: string | null;
   dimensionsJson: string | null;
   conditionJson: string | null;
   taskId: string | null;
@@ -119,13 +128,30 @@ interface EvidenceRow {
   archivedAt: Date | null;
 }
 
-function invalidEvidenceReason(row: EvidenceRow, condition: Record<string, unknown>): string | null {
+interface EvidenceRow extends EvidenceValidityRow {
+  diagnosticAttempt?: { sessionId: string; itemId: string } | null;
+}
+
+export function isIndependentEvidence(row: EvidenceValidityRow): boolean {
+  if (row.assistanceLevel !== 'A0' || row.score === null || row.score <= 0) return false;
+  // 缺失 toolsAllowed 是 Unknown，不是“无辅助”的证明。
+  const condition = parseObject(row.conditionJson);
+  return Array.isArray(condition.toolsAllowed) && condition.toolsAllowed.length === 0;
+}
+
+export function invalidEvidenceReason(
+  row: EvidenceValidityRow,
+  condition: Record<string, unknown> = parseObject(row.conditionJson),
+): string | null {
   if (row.archivedAt) return '证据已归档';
-  const technical = technicalFailure(row.conditionJson);
+  const technical = technicalFailureReason(row.conditionJson);
   if (technical) return technical;
   if (row.evidenceType === 'ASSISTED') return '辅助样本不能作为完成证据';
   if (typeof row.score !== 'number') return '未评分';
-  if (!row.outputText && !row.scoreReason && !row.dimensionsJson && !row.artifactId) return '缺少产出或评分依据';
+  if (!Number.isInteger(row.score) || row.score < 0 || row.score > 2) return '评分超出 0–2 合法范围';
+  const malformed = conditionError(row.conditionJson, condition);
+  if (malformed) return malformed;
+  if (!row.outputText && !row.scoreReason && !row.dimensionsJson && !row.evidenceAnchor && !row.artifactId) return '缺少产出或评分依据';
   if (condition.invalid === true || condition.aborted === true) return '样本中止或标记无效';
   return null;
 }
@@ -135,6 +161,13 @@ export async function persistReadinessReview(
 ): Promise<ActionResult<PersistReadinessReviewResult>> {
   const stage = await prisma.stage.findUnique({ where: { id: input.stageId } });
   if (!stage) return fail('NOT_FOUND', '阶段不存在');
+  if (stage.startedAt && stage.startedAt > input.asOfDate) {
+    return fail('PRECONDITION', '评估基准日早于阶段开始日，不能读取未来阶段的就绪度');
+  }
+
+  const asOfEnd = endOfBusinessDay(input.asOfDate, input.timeZone);
+  const stageStart = stage.startedAt ? toUtcInstant(stage.startedAt, '00:00', input.timeZone) : null;
+  const stageRange = stageStart ? { gte: stageStart, lt: asOfEnd } : { lt: asOfEnd };
 
   const readErrors: ReadinessDimensionCode[] = [];
   const invalidSamples: InvalidEvidenceSample[] = [];
@@ -182,13 +215,19 @@ export async function persistReadinessReview(
     }
 
     const attempts = await prisma.diagnosticAttempt.findMany({
-      where: { submittedAt: { lt: endOfBusinessDay(input.asOfDate, input.timeZone) } },
+      where: { submittedAt: stageRange },
       select: {
         id: true, status: true, score: true, maxScore: true, responseText: true, responseJson: true,
-        evaluatorType: true, technicalStatusJson: true, evidenceId: true,
+        evaluatorType: true, technicalStatusJson: true, evidenceId: true, sessionId: true, itemId: true,
         session: { select: { status: true } },
         item: { select: { itemCode: true, skill: true, subskill: true, taskType: true, blueprintId: true } },
-        evidence: { select: { archivedAt: true } },
+        evidence: {
+          select: {
+            id: true, skill: true, evidenceType: true, assistanceLevel: true, score: true, scoreReason: true,
+            outputText: true, evidenceAnchor: true, dimensionsJson: true, conditionJson: true,
+            taskId: true, sessionId: true, artifactId: true, createdAt: true, archivedAt: true,
+          },
+        },
       },
     });
     for (const attempt of attempts) {
@@ -197,12 +236,17 @@ export async function persistReadinessReview(
       let reason: string | null = null;
       if (attempt.session.status !== 'COMPLETED') reason = '诊断会话未完成';
       else if (attempt.item.blueprintId !== blueprintRow.id) reason = 'Attempt 不属于当前蓝图';
-      else if (attempt.status === 'INVALID') reason = technicalFailure(attempt.technicalStatusJson) ?? 'Attempt 技术无效';
+      else if (attempt.status === 'INVALID') reason = technicalFailureReason(attempt.technicalStatusJson) ?? 'Attempt 技术无效';
       else if (attempt.status !== 'SCORED') reason = `Attempt 状态为 ${attempt.status}`;
       else if (attempt.evaluatorType === 'INVALID') reason = '评分器无效';
-      else if (typeof attempt.score !== 'number' || typeof attempt.maxScore !== 'number' || attempt.maxScore <= 0) reason = '缺少有效评分';
+      else if (typeof attempt.score !== 'number' || typeof attempt.maxScore !== 'number' || attempt.maxScore <= 0
+        || !Number.isInteger(attempt.score) || !Number.isInteger(attempt.maxScore)
+        || attempt.score < 0 || attempt.score > attempt.maxScore) reason = '评分缺失或超出合法范围';
       else if (!attempt.responseText && !attempt.responseJson) reason = '缺少原始作答';
       else if (attempt.evidence?.archivedAt) reason = '关联证据已归档';
+      else if (attempt.evidence && attempt.evidence.createdAt >= asOfEnd) reason = '关联证据创建于评估时界之后';
+      else if (attempt.evidence && attempt.evidence.skill !== skill) reason = '关联证据技能与题目不一致';
+      else if (attempt.evidence) reason = invalidEvidenceReason(attempt.evidence);
       const coverage = coverageBySkill[skill];
       const target = coverage.dimensions.find((row) => row.subskill === attempt.item.subskill);
       if (reason) {
@@ -216,7 +260,7 @@ export async function persistReadinessReview(
       target.completed = true;
       target.evidenceRefs.push(id);
       target.sourceKinds.push(['MCQ', 'MULTI', 'SHORT_ANSWER'].includes(attempt.item.taskType) ? '客观题' : '开放题');
-      const sourceRef = `item:${attempt.item.itemCode}`;
+      const sourceRef = `diagnostic:${attempt.sessionId}:${attempt.itemId}`;
       const sourceSet = distinctSources.find((row) => row.skill === skill);
       const sources = sourceSet ?? { skill, sourceRefs: [] };
       sources.sourceRefs.push(sourceRef);
@@ -234,9 +278,10 @@ export async function persistReadinessReview(
       where: {
         skill: { in: [...OFFICIAL_SKILLS, 'SPEAKING_PRODUCTION', 'SPEAKING_INTERACTION'] },
         archivedAt: null,
-        createdAt: { lt: endOfBusinessDay(input.asOfDate, input.timeZone) },
+        createdAt: stageRange,
       },
       orderBy: { createdAt: 'asc' },
+      include: { diagnosticAttempt: { select: { sessionId: true, itemId: true } } },
     });
     for (const row of evidenceRows) {
       const skill = officialSkill(row.skill);
@@ -255,7 +300,7 @@ export async function persistReadinessReview(
       else if (row.evidenceType === 'DELAYED_RETEST') dist.delayed += 1;
       else if (row.evidenceType === 'APPLIED_TASK') dist.applied += 1;
       else if (row.evidenceType === 'TRANSFER') dist.transfer += 1;
-      if (independent(row.assistanceLevel, condition)) {
+      if (isIndependentEvidence(row)) {
         dist.independent += 1;
         dist.independentEvidenceRefs.push(row.id);
       }
@@ -266,9 +311,11 @@ export async function persistReadinessReview(
         target.evidenceRefs.push(row.id);
         target.sourceKinds.push(sourceKindOf(row.evidenceType));
       }
-      const source = text(condition.materialSource)
-        ? `material:${text(condition.materialSource)}`
-        : row.taskId ? `task:${row.taskId}` : row.sessionId ? `session:${row.sessionId}` : null;
+      const source = row.diagnosticAttempt
+        ? `diagnostic:${row.diagnosticAttempt.sessionId}:${row.diagnosticAttempt.itemId}`
+        : text(condition.materialSource)
+          ? `material:${text(condition.materialSource)}`
+          : row.taskId ? `task:${row.taskId}` : row.sessionId ? `session:${row.sessionId}` : null;
       if (source) {
         sourceSets.get(skill)?.add(source);
         addSourceObservation(skill, source, row.score! >= 1 ? 'MEETS' : 'BELOW', row.id, sourceObservations);
@@ -298,16 +345,32 @@ export async function persistReadinessReview(
   distinctSources.forEach((row) => {
     row.sourceRefs = [...new Set(row.sourceRefs)];
     row.observations = [...(sourceObservations.get(row.skill)?.entries() ?? [])]
-      .map(([sourceRef, { direction, evidenceRefs }]) => ({ sourceRef, direction, evidenceRefs }));
+      .map(([sourceRef, { direction, evidenceRefs, observedDirections }]) => ({
+        sourceRef, direction, evidenceRefs,
+        ...(observedDirections.length > 1 ? { observedDirections: [...observedDirections] } : {}),
+      }));
+    row.conflicts = [...(sourceObservations.get(row.skill)?.entries() ?? [])]
+      .filter(([, value]) => value.observedDirections.length > 1)
+      .map(([sourceRef]) => sourceRef);
   });
 
   let retestOutcomes: RetestOutcome[] = [];
   try {
     const rows = await prisma.retestSchedule.findMany({
-      where: { retestType: { in: ['IMMEDIATE', 'DELAYED', 'APPLIED', 'TRANSFER'] } },
+      where: {
+        retestType: { in: ['IMMEDIATE', 'DELAYED', 'APPLIED', 'TRANSFER'] },
+        ...(stage.startedAt ? {
+          dueDate: { gte: stage.startedAt },
+          parent: { createdAt: stageRange },
+        } : {}),
+      },
       select: {
         id: true, retestType: true, dueDate: true, status: true, parentEvidenceId: true, completedEvidenceId: true, completedAt: true,
-        parent: { select: { id: true, skill: true, conditionJson: true } },
+        parent: { select: {
+          id: true, skill: true, conditionJson: true, createdAt: true, archivedAt: true,
+          evidenceType: true, assistanceLevel: true, taskId: true, sessionId: true,
+          score: true, outputText: true, scoreReason: true, evidenceAnchor: true, dimensionsJson: true, artifactId: true,
+        } },
         completed: true,
       },
     });
@@ -326,16 +389,32 @@ export async function persistReadinessReview(
         }
       }
       const condition = completed ? parseObject(completed.conditionJson) : {};
-      const valid = row.status === 'DONE' && !reason;
-      const isIndependent = Boolean(completed && independent(completed.assistanceLevel, condition));
-      const changed = Boolean(completed && contextChanged(parseObject(row.parent.conditionJson), condition));
-      const intervalMet = row.status === 'DONE' && row.completedAt !== null
+      const parentCondition = parseObject(row.parent.conditionJson);
+      const parentInvalid = invalidEvidenceReason(row.parent, parentCondition);
+      const expectedType = retestEvidenceType(row.retestType as RetestType);
+      const isIndependent = Boolean(completed && isIndependentEvidence(completed));
+      const changed = Boolean(completed && contextChanged(parentCondition, condition));
+      const reachedDueDate = row.completedAt !== null
         && toBusinessDate(row.completedAt, input.timeZone) >= row.dueDate;
-      if (row.status === 'DONE' && valid) {
-        if (!isIndependent) reason = '复测存在辅助，不能作为独立保持/迁移证据';
-        else if (!changed) reason = '重复原题或缺少可比较的新任务条件';
-        else if (!intervalMet) reason = '未达到规定复测间隔';
+      const withinAsOf = row.completedAt !== null
+        && row.completedAt < asOfEnd;
+      const afterStageStart = stageStart === null || (row.completedAt !== null && row.completedAt >= stageStart);
+      const intervalMet = row.status === 'DONE' && reachedDueDate && withinAsOf && afterStageStart;
+      if (!reason && completed) {
+        if (!evidenceById.has(row.parentEvidenceId)) reason = '原始证据未读取或不在基准日范围';
+        else if (parentInvalid) reason = `原始证据无效：${parentInvalid}`;
+        else if (officialSkill(completed.skill) !== officialSkill(row.parent.skill)) reason = '复测证据技能与原始证据不一致';
+        else if (completed.evidenceType !== expectedType) reason = '复测证据类型与排期不一致';
+        else if (row.completedAt === null) reason = '复测缺少完成时间';
+        else if (!reachedDueDate) reason = '未达到规定复测间隔';
+        else if (!afterStageStart) reason = '复测完成时间早于阶段开始';
+        else if (!withinAsOf) reason = '复测完成时间晚于评估基准日';
       }
+      if (row.status === 'DONE' && !reason) {
+        if (!isIndependent) reason = '复测存在辅助或评分未证明完成，不能作为独立保持/迁移证据';
+        else if (!changed) reason = '重复原题或缺少可比较的新任务条件';
+      }
+      const valid = row.status === 'DONE' && !reason;
       if (reason) invalidSamples.push({ id: completed?.id ?? row.id, sourceType: 'RETEST', skill, reason });
       return {
         id: row.id, retestType: row.retestType as RetestOutcome['retestType'], skill,
@@ -350,7 +429,21 @@ export async function persistReadinessReview(
     invalidSamples.push({ id: 'retest-read', sourceType: 'RETEST', skill: 'ALL', reason: error instanceof Error ? error.message : String(error) });
   }
 
-  const canonical = JSON.stringify({ stageId: stage.id, asOfDate: input.asOfDate, blueprint, coverageBySkill, evidenceBySkill, distinctSources, retestOutcomes, invalidSamples, readErrors });
+  const canonical = JSON.stringify({
+    ruleVersion: READINESS_RULE_VERSION,
+    stageId: stage.id,
+    stageStart: stage.startedAt,
+    asOfDate: input.asOfDate,
+    timeZone: input.timeZone,
+    asOfEnd: asOfEnd.toISOString(),
+    blueprint,
+    coverageBySkill,
+    evidenceBySkill,
+    distinctSources,
+    retestOutcomes,
+    invalidSamples,
+    readErrors,
+  });
   const inputHash = createHash('sha256').update(canonical).digest('hex');
   let planningSnapshot = await prisma.planningSnapshot.findUnique({
     where: { purpose_asOfDate_inputHash: { purpose: 'READINESS', asOfDate: input.asOfDate, inputHash } },

@@ -33,10 +33,10 @@ import { resolveSourceBadge } from '@/lib/domain/sourceBadge';
 import { parseJson, parseStringArray } from '@/lib/json';
 import { prisma } from '@/lib/prisma';
 import { layerOf, type PlanLayer, type PlanLayerStructure } from '@/lib/services/planBuild';
+import { resolvePlanningStage } from '@/lib/services/planningSnapshot';
 import type {
   GateResult,
   ModuleId,
-  SkillId,
   StageCode,
   TaskPriority,
   TaskSourceKind,
@@ -45,6 +45,7 @@ import type {
 } from '@/lib/types';
 import type { CandidateFilterInput } from '@/lib/schema/planner';
 import { getBudgetRange, getEffectiveBudget, getWeeklyTarget, listRecentWeeklyTargets } from './budget';
+import { resolveActivePlanningGoal } from './goals';
 import { getActiveStage, getStageGate } from './stages';
 
 export { getEvidenceDetail as getEvidenceDrawer } from './evidence';
@@ -61,7 +62,7 @@ const CANDIDATE_SOURCE_LABEL: Record<CandidateSourceKind, string> = {
   EGIU: 'EGIU 课程',
 };
 
-const OFFICIAL_SKILLS = ['LISTENING', 'READING', 'SPEAKING', 'WRITING'] as const;
+type OfficialSkill = 'LISTENING' | 'READING' | 'SPEAKING' | 'WRITING';
 
 /** 预览快照的「待确认」窗口（天）：更早的预览视为已过期，不再提示。 */
 const PENDING_WINDOW_DAYS = 7;
@@ -524,7 +525,7 @@ export interface GapSummaryDto {
     inputHash: string;
     createdAt: string;
   };
-  official: Record<(typeof OFFICIAL_SKILLS)[number], GapRowDto[]>;
+  official: Record<OfficialSkill, GapRowDto[]>;
   auxiliary: GapRowDto[];
   gapCount: number;
   uncertaintyCount: number;
@@ -751,6 +752,7 @@ export interface BuilderContextDto {
   horizonDays: number;
   layer: PlanLayer;
   diagnosisReady: boolean;
+  stageActivation: { id: string; name: string } | null;
   disabledLayers: PlanLayer[];
   layers: BuilderLayerStateDto[];
   snapshot: {
@@ -859,6 +861,10 @@ export async function getBuilderContext(horizonDays: number, asOfDateParam?: str
 
   const diagnosisReady = evidenceCount > 0 || profileCount > 0;
   const disabledLayers: PlanLayer[] = diagnosisReady ? [] : ['MONTH', 'CYCLE'];
+  const planningStage = await resolvePlanningStage();
+  const stageActivation = planningStage?.status === 'NOT_STARTED'
+    ? { id: planningStage.id, name: planningStage.nameZh }
+    : null;
 
   let snapshot: BuilderContextDto['snapshot'] = null;
   if (latestSnapshot) {
@@ -882,6 +888,7 @@ export async function getBuilderContext(horizonDays: number, asOfDateParam?: str
     horizonDays,
     layer,
     diagnosisReady,
+    stageActivation,
     disabledLayers,
     layers,
     snapshot,
@@ -1048,13 +1055,7 @@ export async function getPlanExplanation(versionId: string): Promise<PlanExplana
         candidate: { select: { id: true, title: true, sourceKind: true, module: true, estMinutes: true } },
       },
     }),
-    // 目标行的选取必须与 `services/planningSnapshot.ts` ① 的 orderBy 一致：
-    // seed 里有 3 条 ACTIVE，不排序时取到哪条由插入顺序决定，换机器就变。
-    prisma.learningGoal.findFirst({
-      where: { status: 'ACTIVE' },
-      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
-      select: { targetValue: true },
-    }),
+    resolveActivePlanningGoal(),
   ]);
 
   const candidateIds = [...new Set(tasks.flatMap((task) => (task.candidateId ? [task.candidateId] : [])))];

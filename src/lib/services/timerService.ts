@@ -16,6 +16,7 @@ import { getBusinessTimezone } from '@/lib/businessTime';
 import { splitAcrossMidnight, toBusinessDate } from '@/lib/date';
 import { clampCountRatio, sessionNet } from '@/lib/domain/duration';
 import { prisma } from '@/lib/prisma';
+import type { Prisma } from '@prisma/client';
 import type { TerminatedReason, TimerStatus } from '@/lib/types';
 
 const MS_PER_MINUTE = 60_000;
@@ -153,10 +154,30 @@ export async function closeRunningSession(
   expectedVersion: number,
   terminatedReason: TerminatedReason = 'PAUSED',
 ): Promise<CloseSessionResult> {
-  const task = await prisma.planTask.findUnique({ where: { id: taskId } });
+  const timeZone = await getBusinessTimezone();
+  try {
+    return await prisma.$transaction((tx) =>
+      closeRunningSessionInTransaction(tx, taskId, expectedVersion, terminatedReason, timeZone),
+    );
+  } catch (error) {
+    if (error instanceof TimerConflictError) {
+      return { ok: false, code: 'CONFLICT', error: '计时器已被其他页面修改，请刷新后重试' };
+    }
+    throw error;
+  }
+}
+
+export async function closeRunningSessionInTransaction(
+  tx: Prisma.TransactionClient,
+  taskId: string,
+  expectedVersion: number,
+  terminatedReason: TerminatedReason = 'PAUSED',
+  timeZone: string,
+  now = new Date(),
+): Promise<CloseSessionResult> {
+  const task = await tx.planTask.findUnique({ where: { id: taskId } });
   if (!task) return { ok: false, code: 'NOT_FOUND', error: '任务不存在或已被删除' };
 
-  // 幂等：已经是暂停/停止态且版本一致 → 直接返回，不再生成 session
   if (task.timerStatus !== 'RUNNING') {
     if (task.timerVersion === expectedVersion) {
       return {
@@ -174,16 +195,11 @@ export async function closeRunningSession(
     return { ok: false, code: 'CONFLICT', error: '计时器当前未在运行，且版本已变化' };
   }
 
-  const now = new Date();
   const startedAt = task.timerStartedAt ?? now;
-  const elapsedMs = Math.max(0, now.getTime() - startedAt.getTime());
-  const elapsedSeconds = Math.round(elapsedMs / 1000);
-
-  // 空闲判定：最后一次心跳距今超过 30 分钟 → 该区间计入 idle，不计 active
+  const elapsedSeconds = Math.round(Math.max(0, now.getTime() - startedAt.getTime()) / 1000);
   const lastActive = task.timerLastActiveAt ?? startedAt;
   const gapMinutes = Math.max(0, Math.round((now.getTime() - lastActive.getTime()) / MS_PER_MINUTE));
   const idleMinutes = gapMinutes > IDLE_GAP_MINUTES ? gapMinutes : 0;
-
   const rawActiveMinutes = Math.max(0, Math.round(elapsedSeconds / 60) - idleMinutes);
   const net = sessionNet({
     activeMinutes: rawActiveMinutes,
@@ -192,7 +208,6 @@ export async function closeRunningSession(
     endedAt: now.toISOString(),
     idleMinutes,
   });
-
   const isTooShort = elapsedSeconds < TIMER_MIN_VALID_SECONDS;
   const anomaly = net.anomaly || idleMinutes > 0 || isTooShort;
   const anomalyReason = isTooShort
@@ -200,84 +215,62 @@ export async function closeRunningSession(
     : net.reason ?? (idleMinutes > 0 ? `中断 ${idleMinutes} 分钟未操作，已剔除` : null);
   const effectiveReason: TerminatedReason = isTooShort ? 'ABANDONED' : terminatedReason;
 
-  // 写入（事务内，避免 session 与 task 快照不一致）；时区须在事务外解析，避免事务内全局查询。
+  const cas = await tx.planTask.updateMany({
+    where: { id: taskId, timerVersion: expectedVersion, timerStatus: 'RUNNING' },
+    data: {
+      timerStatus: 'PAUSED',
+      timerStartedAt: null,
+      timerAccumulatedSeconds: task.timerAccumulatedSeconds + elapsedSeconds,
+      timerVersion: expectedVersion + 1,
+      timerLastActiveAt: now,
+      actualMinutes: { increment: net.netMinutes },
+    },
+  });
+  if (cas.count === 0) throw new TimerConflictError();
+
   let sessionId: string | null = null;
-  const timeZone = await getBusinessTimezone();
-  try {
-    await prisma.$transaction(async (tx) => {
-      const cas = await tx.planTask.updateMany({
-        where: { id: taskId, timerVersion: expectedVersion, timerStatus: 'RUNNING' },
-        data: {
-          timerStatus: 'PAUSED',
-          timerStartedAt: null,
-          timerAccumulatedSeconds: task.timerAccumulatedSeconds + elapsedSeconds,
-          timerVersion: expectedVersion + 1,
-          timerLastActiveAt: now,
-          actualMinutes: { increment: net.netMinutes },
-        },
-      });
-      if (cas.count === 0) throw new TimerConflictError();
-
-      if (isTooShort) return;
-
-      const splits = splitAcrossMidnight(startedAt.toISOString(), net.netMinutes, timeZone);
-      const fromDate = splits[0]?.date ?? toBusinessDate(startedAt, timeZone);
-      const session = await tx.studySession.create({
-        data: {
-          taskId,
-          startedAt,
-          endedAt: now,
-          activeMinutes: net.netMinutes,
-          idleMinutes,
-          countRatio: clampCountRatio(net.netMinutes, task.plannedMinutes),
-          anomalyFlag: anomaly,
-          anomalyReason,
-          terminatedReason: effectiveReason,
-          sessionDate: dominantDate(splits, fromDate),
-          // v2.0：从任务快照复制轨道与四技能粒度。
-          // 为什么在这一刻快照而不是聚合时 join：任务日后被改 module/track 时
-          // （例如把一条任务从通用英语改挂雅思），历史 session 的归属不该跟着变 ——
-          // 否则上月的数据会被本月的编辑改写。快照是唯一能保证历史稳定的做法。
-          track: task.track,
-          skill: task.primarySkill,
-        },
-      });
-      sessionId = session.id;
-
-      if (splits.length > 0) {
-        await tx.studySessionDaySplit.createMany({
-          data: splits.map((split) => ({
-            sessionId: session.id,
-            date: split.date,
-            minutes: split.minutes,
-          })),
-        });
-      }
+  if (!isTooShort) {
+    const splits = splitAcrossMidnight(startedAt.toISOString(), net.netMinutes, timeZone);
+    const fromDate = splits[0]?.date ?? toBusinessDate(startedAt, timeZone);
+    const session = await tx.studySession.create({
+      data: {
+        taskId,
+        startedAt,
+        endedAt: now,
+        activeMinutes: net.netMinutes,
+        idleMinutes,
+        countRatio: clampCountRatio(net.netMinutes, task.plannedMinutes),
+        anomalyFlag: anomaly,
+        anomalyReason,
+        terminatedReason: effectiveReason,
+        sessionDate: dominantDate(splits, fromDate),
+        track: task.track,
+        skill: task.primarySkill,
+      },
     });
-  } catch (error) {
-    if (error instanceof TimerConflictError) {
-      return {
-        ok: false,
-        code: 'CONFLICT',
-        error: '计时器已被其他页面修改，请刷新后重试',
-      };
+    sessionId = session.id;
+    if (splits.length > 0) {
+      await tx.studySessionDaySplit.createMany({
+        data: splits.map((split) => ({ sessionId: session.id, date: split.date, minutes: split.minutes })),
+      });
     }
-    throw error;
   }
-
-  const fresh = await prisma.planTask.findUnique({ where: { id: taskId } });
-  if (!fresh) return { ok: false, code: 'NOT_FOUND', error: '任务不存在或已被删除' };
 
   return {
     ok: true,
-    state: toTimerState(fresh),
+    state: {
+      ...toTimerState(task),
+      timerStatus: 'PAUSED',
+      timerStartedAt: null,
+      timerAccumulatedSeconds: task.timerAccumulatedSeconds + elapsedSeconds,
+      timerVersion: expectedVersion + 1,
+    },
     sessionId,
     netMinutes: net.netMinutes,
     idleMinutes,
     elapsedSeconds,
     anomaly,
     anomalyReason,
-    // 中断后需要让用户三选一：继续 / 部分完成 / 作废
     idlePrompt: idleMinutes > 0 || isTooShort,
   };
 }

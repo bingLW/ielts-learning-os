@@ -5,6 +5,7 @@
  * 的任务置为 `MISSED`。不引入 cron —— 单用户场景下读时清扫足够（架构 §10 第 7 条）。
  */
 
+import type { Prisma } from '@prisma/client';
 import {
   MODULE_META,
   TASK_STATUSES,
@@ -37,6 +38,8 @@ import type {
 import { getActiveStage } from './stages';
 import { getEffectiveBudget } from './budget';
 
+type PlanReader = typeof prisma | Prisma.TransactionClient;
+
 /** 未结束状态集合（清扫目标）。 */
 const STALE_STATUSES = ['TODO', 'IN_PROGRESS'];
 
@@ -55,8 +58,8 @@ export async function sweepStaleTasks(nowParam?: string): Promise<number> {
 }
 
 /** 某日的净时长（只从 daySplit 求和，绝不从 `sessionDate` 单值推算）。 */
-export async function getNetMinutesOfDate(date: string): Promise<number> {
-  const aggregate = await prisma.studySessionDaySplit.aggregate({
+export async function getNetMinutesOfDate(date: string, db: PlanReader = prisma): Promise<number> {
+  const aggregate = await db.studySessionDaySplit.aggregate({
     where: { date },
     _sum: { minutes: true },
   });

@@ -11,6 +11,7 @@
 
 import { revalidatePath } from 'next/cache';
 import { MAX_MOVE_COUNT, TASK_TRANSITIONS } from '@/lib/constants';
+import { getBusinessTimezone } from '@/lib/businessTime';
 import { completionRate } from '@/lib/domain/completion';
 import { stringify } from '@/lib/json';
 import { prisma } from '@/lib/prisma';
@@ -22,6 +23,14 @@ import {
   patchTaskStatusSchema,
 } from '@/lib/schema/plan';
 import { closeRunningSession } from '@/lib/services/timerService';
+import {
+  BudgetGateError,
+  DiagnosticGateError,
+  isPlanMaintenanceConflictError,
+  movePlanTaskInTransaction,
+  PlanMaintenanceError,
+} from '@/lib/services/planWrite';
+import { TimerConflictError } from '@/lib/services/timerService';
 import type { ActionResult, TaskStatus } from '@/lib/types';
 import { getNetMinutesOfDate } from '@/lib/queries/plan';
 
@@ -117,44 +126,28 @@ export async function moveTaskToDateAction(
   const parsed = moveTaskSchema.safeParse(raw);
   if (!parsed.success) return failValidation(parsed.error);
 
-  const task = await prisma.planTask.findUnique({ where: { id: parsed.data.taskId } });
-  if (!task) return fail('NOT_FOUND', '任务不存在或已被删除');
-  if (task.planDate === parsed.data.targetDate) {
-    return fail('PRECONDITION', '目标日期与当前日期相同');
+  const timeZone = await getBusinessTimezone();
+  try {
+    const result = await prisma.$transaction((tx) => movePlanTaskInTransaction(tx, {
+      taskId: parsed.data.taskId,
+      targetDate: parsed.data.targetDate,
+      maxMoveCount: MAX_MOVE_COUNT,
+      timeZone,
+    }));
+    revalidatePath('/plan');
+    revalidatePath('/');
+    return ok(result);
+  } catch (error) {
+    if (error instanceof PlanMaintenanceError) return fail(error.code, error.message);
+    if (error instanceof DiagnosticGateError || error instanceof BudgetGateError) {
+      return fail('PRECONDITION', error.message);
+    }
+    if (error instanceof TimerConflictError) return fail('CONFLICT', '计时器已被其他页面修改，请刷新后重试');
+    if (isPlanMaintenanceConflictError(error)) {
+      return fail('CONFLICT', '计划写入发生并发冲突，请刷新后重试');
+    }
+    throw error;
   }
-  if (task.movedCount >= MAX_MOVE_COUNT) {
-    return fail(
-      'PRECONDITION',
-      `该任务已顺延 ${task.movedCount} 次，超过上限；建议下调该模块的计划时长`,
-    );
-  }
-
-  if (task.timerStatus === 'RUNNING') {
-    const closed = await closeRunningSession(task.id, task.timerVersion, 'MOVED');
-    if (!closed.ok) return fail(closed.code, closed.error);
-  }
-
-  const maxSort = await prisma.planTask.aggregate({
-    where: { planDate: parsed.data.targetDate },
-    _max: { sortOrder: true },
-  });
-
-  await prisma.planTask.update({
-    where: { id: task.id },
-    data: {
-      planDate: parsed.data.targetDate,
-      movedFromDate: task.planDate,
-      movedToDate: parsed.data.targetDate,
-      movedCount: task.movedCount + 1,
-      sortOrder: (maxSort._max.sortOrder ?? -1) + 1,
-      status: 'TODO',
-      statusChangedAt: new Date(),
-    },
-  });
-
-  revalidatePath('/plan');
-  revalidatePath('/');
-  return ok({ movedToDate: parsed.data.targetDate, movedCount: task.movedCount + 1 });
 }
 
 /** 当日总结（草稿）。净值与完成率重新聚合后落库，不允许前端传数值。 */

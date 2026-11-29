@@ -14,6 +14,8 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createTestDb } from '@/lib/__tests__/helpers/testDb';
 import { resolveEffectiveBudget, type BudgetResolveInput } from '../budget';
 import { addDays } from '../../date';
+import { updatePlannerSettingsSchema } from '@/lib/schema/budget';
+import { updateProfileSchema } from '@/lib/schema/settings';
 
 const { prisma, cleanup } = await createTestDb();
 const { getBudgetRange, getEffectiveBudget } = await import('@/lib/queries/budget');
@@ -27,8 +29,62 @@ function input(over: Partial<BudgetResolveInput> = {}): BudgetResolveInput {
 const SUNDAY = '2025-10-19';
 const MONDAY = '2025-10-20';
 
-describe('resolveEffectiveBudget —— 五段分支（顺序即优先级）', () => {
-  it('① 有 DailyBudget 行 → 原样透传（最高优先级，连 isSuggestion 都照搬）', () => {
+describe('resolveEffectiveBudget —— 显式覆盖与持久化预算分支', () => {
+  it('⓪ 显式覆盖高于 DailyBudget/模板，0 分钟为休息日且合法自定义值原样保留', () => {
+    const daily = {
+      id: 'db-override',
+      plannedAvailableMinutes: 240,
+      isRestDay: false,
+      tierCode: 'EXTENDED',
+      budgetType: 'PRESET',
+      source: 'USER',
+      isInitialSuggestion: false,
+    };
+    expect(resolveEffectiveBudget(input({
+      daily,
+      overrideMinutes: 15,
+      settings: { isUserConfirmed: true, weekdayProfiles: null, defaultDailyMinutes: 90 },
+    }))).toMatchObject({ minutes: 15, isRestDay: false, tierCode: 'EMERGENCY', source: 'USER', isSuggestion: false });
+    expect(resolveEffectiveBudget(input({ daily, overrideMinutes: 0 }))).toMatchObject({
+      minutes: 0, isRestDay: true, tierCode: 'REST', budgetType: 'REST_DAY',
+    });
+    expect(resolveEffectiveBudget(input({ daily, overrideMinutes: 600 }))).toMatchObject({
+      minutes: 600, isRestDay: false, tierCode: 'CUSTOM', budgetType: 'CUSTOM',
+    });
+  });
+
+  it('0 与 1–600 的整数均合法；小数、越界和矛盾休息日状态严格拒绝', () => {
+    for (const minutes of [0, 1, 15, 30, 45, 60, 90, 120, 180, 240, 600]) {
+      expect(resolveEffectiveBudget(input({ overrideMinutes: minutes })).minutes).toBe(minutes);
+    }
+    for (const minutes of [-1, 601, 0.4, 1.4, Number.NaN, Number.POSITIVE_INFINITY]) {
+      expect(() => resolveEffectiveBudget(input({ overrideMinutes: minutes }))).toThrow();
+    }
+    expect(() => resolveEffectiveBudget(input({ overrideMinutes: 0, overrideIsRestDay: false }))).toThrow();
+    expect(() => resolveEffectiveBudget(input({ overrideMinutes: 60, overrideIsRestDay: true }))).toThrow();
+  });
+
+  it('持久化预算与模板损坏时拒绝伪造 0/休息日，未确认默认值允许 0', () => {
+    const daily = {
+      id: 'strict-daily', plannedAvailableMinutes: 60, isRestDay: false, tierCode: 'STANDARD',
+      budgetType: 'PRESET', source: 'USER', isInitialSuggestion: false,
+    };
+    for (const plannedAvailableMinutes of [-1, 601, 1.5]) {
+      expect(() => resolveEffectiveBudget(input({ daily: { ...daily, plannedAvailableMinutes } }))).toThrow();
+    }
+    expect(() => resolveEffectiveBudget(input({ daily: { ...daily, plannedAvailableMinutes: 0 } }))).toThrow();
+    for (const weekdayProfiles of ['broken', '[60]', '[60,60,60,60,60,60,1.5]', '[60,60,60,60,60,60,-1]']) {
+      expect(() => resolveEffectiveBudget(input({ settings: { isUserConfirmed: true, weekdayProfiles, defaultDailyMinutes: 60 } }))).toThrow();
+    }
+    expect(resolveEffectiveBudget(input({ settings: { isUserConfirmed: false, weekdayProfiles: null, defaultDailyMinutes: 0 } })))
+      .toMatchObject({ minutes: 0, isRestDay: true, isSuggestion: true, budgetType: 'REST_DAY' });
+    expect(updatePlannerSettingsSchema.safeParse({ defaultDailyMinutes: 0 }).success).toBe(true);
+    expect(updatePlannerSettingsSchema.safeParse({ defaultDailyMinutes: 1.5 }).success).toBe(false);
+    expect(updateProfileSchema.safeParse({ targetBandOverall: 6.5, dailyMinutes: 0, weeklyReviewDow: 0 }).success).toBe(true);
+    expect(updateProfileSchema.safeParse({ targetBandOverall: 6.5, dailyMinutes: 601, weeklyReviewDow: 0 }).success).toBe(false);
+  });
+
+  it('① 有 DailyBudget 行 → 原样透传（无显式覆盖时最高优先级，连 isSuggestion 都照搬）', () => {
     const result = resolveEffectiveBudget(
       input({
         daily: {
@@ -190,6 +246,17 @@ describe('getBudgetRange 与 getEffectiveBudget 的逐字段等价性', () => {
       );
     }
   }
+
+  it('显式覆盖在逐日与批量查询中使用同一 resolver，且不写 DailyBudget', async () => {
+    const date = dates[0];
+    const before = await prisma.dailyBudget.findUnique({ where: { date } });
+    const overrides = new Map([[date, { minutes: 15, isRestDay: false }]]);
+    const range = await getBudgetRange(dates, overrides);
+    const single = await getEffectiveBudget(date, prisma, 15, false);
+    expect(range.get(date)).toEqual(single);
+    expect(single).toMatchObject({ minutes: 15, isRestDay: false, source: 'USER', isSuggestion: false });
+    expect(await prisma.dailyBudget.findUnique({ where: { date } })).toEqual(before);
+  });
 
   it('配置不存在（settings === null）→ 逐日与批量逐字段相同', async () => {
     expect(await prisma.plannerSettings.findUnique({ where: { id: 1 } })).toBeNull();

@@ -11,12 +11,14 @@
  */
 
 import Link from 'next/link';
+import { redirect } from 'next/navigation';
 import type { GateResult } from '@/lib/types';
 import { businessToday, getBusinessTimezone } from '@/lib/businessTime';
 import { getDashboard } from '@/lib/queries/dashboard';
 import { getGoalCards } from '@/lib/queries/goals';
 import { getVocabDashboardSummary } from '@/lib/queries/vocabIntegration';
 import { getDiagnosticBaselineState } from '@/lib/queries/diagnostics';
+import { getFirstUseState } from '@/lib/services/firstUse';
 import { buttonClass } from '@/components/ui/Button';
 import { Card } from '@/components/ui/Card';
 import { EmptyState } from '@/components/ui/EmptyState';
@@ -37,6 +39,9 @@ import { VocabEngineCard } from '@/components/dashboard/VocabEngineCard';
 export const dynamic = 'force-dynamic';
 
 export default async function DashboardPage() {
+  const firstUse = await getFirstUseState();
+  if (firstUse.status !== 'COMPLETED') redirect('/first-use');
+
   const nowDate = await businessToday();
   const [data, goals, vocab, diagnostic, timeZone] = await Promise.all([
     getDashboard(nowDate),

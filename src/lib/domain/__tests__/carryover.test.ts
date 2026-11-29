@@ -44,6 +44,16 @@ describe('carryoverPolicy C1–C7', () => {
     }
   });
 
+  test('C1b：Backlog 满 7 天后按周轮换回候选池', () => {
+    const task = makeOverdue({
+      taskId: 'backlog-rotate', status: 'DEFERRED', priority: 'P1',
+      planDate: '2026-11-18', movedCount: 1, deferReason: '进入 backlog',
+    });
+    const result = carryoverPolicy({ asOfDate: '2026-11-25', overdue: [task], budgetMinutes: 60 });
+    expect(result.decisions[0].verdict).toMatchObject({ action: 'DEMOTE', toPriority: 'P2' });
+    expect(result.demotedCount).toBe(1);
+  });
+
   test('⑧ P0 逾期 2 天 → PROMOTE 到 P0', () => {
     const task = makeOverdue({ taskId: 'p0a', priority: 'P0', planDate: '2026-11-23' });
     const result = carryoverPolicy({

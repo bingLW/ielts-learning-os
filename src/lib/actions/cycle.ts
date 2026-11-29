@@ -31,6 +31,7 @@ import {
 import { stringifyArray } from '@/lib/json';
 import { prisma } from '@/lib/prisma';
 import { fail, failValidation, ok } from '@/lib/result';
+import { assertDiagnosticGate, getBaselineEvidenceIds } from '@/lib/services/diagnosticGate';
 import { nullIfEmpty } from '@/lib/schema/common';
 import {
   createCycleSchema,
@@ -38,7 +39,7 @@ import {
   saveRecoverySchema,
   upsertWeeklyFocusSchema,
 } from '@/lib/schema/cycle';
-import type { ActionResult, CyclePhaseCode, CycleStatus, EvidenceSkill } from '@/lib/types';
+import type { ActionResult, CyclePhaseCode, CycleStatus } from '@/lib/types';
 
 function revalidateCyclePages() {
   revalidatePath('/cycle');
@@ -49,35 +50,13 @@ async function loadCycle(cycleId: string) {
   return prisma.learningCycle.findUnique({ where: { id: cycleId } });
 }
 
-/** 新建周期：自动抓取各技能最新一条基线证据作为 baselineRefs。 */
+/** 新建周期：绑定用户已确认且通过完整证据门禁的基线。 */
 export async function createCycleAction(
   raw: unknown,
 ): Promise<ActionResult<{ cycleId: string }>> {
   const parsed = createCycleSchema.safeParse(raw);
   if (!parsed.success) return failValidation(parsed.error);
   const input = parsed.data;
-
-  const active = await prisma.learningCycle.findFirst({
-    where: { archivedAt: null, status: { not: 'COMPLETED' } },
-    select: { id: true, title: true },
-  });
-  if (active) {
-    return fail('CONFLICT', `已有进行中的周期「${active.title}」，请先完成该周期再开启新的 90 天`);
-  }
-
-  const baselines = await prisma.evidenceRecord.findMany({
-    where: { archivedAt: null, evidenceType: 'BASELINE' },
-    orderBy: { createdAt: 'desc' },
-    select: { id: true, skill: true },
-  });
-  const seenSkills = new Set<EvidenceSkill>();
-  const baselineRefs: string[] = [];
-  for (const row of baselines) {
-    const skill = row.skill as EvidenceSkill;
-    if (seenSkills.has(skill)) continue;
-    seenSkills.add(skill);
-    baselineRefs.push(row.id);
-  }
 
   const endDate = addDays(input.startDate, CYCLE_TOTAL_DAYS - 1);
   const dayNumber = cycleDayNumber(input.startDate, await businessToday());
@@ -86,21 +65,36 @@ export async function createCycleAction(
       ? 'COMPLETED'
       : (cyclePhaseForDay(dayNumber) ?? 'CALIBRATION');
 
-  const created = await prisma.learningCycle.create({
-    data: {
-      title: input.title,
-      goal: input.goal,
-      deliverable: nullIfEmpty(input.deliverable),
-      startDate: input.startDate,
-      endDate,
-      status,
-      baselineRefs: stringifyArray(baselineRefs),
-    },
-    select: { id: true },
+  const created = await prisma.$transaction(async (tx): Promise<ActionResult<{ cycleId: string }>> => {
+    const gate = await assertDiagnosticGate(tx);
+    if (!gate.ok) return fail(gate.code, gate.error);
+    const active = await tx.learningCycle.findFirst({
+      where: { archivedAt: null, status: { not: 'COMPLETED' } },
+      select: { id: true, title: true },
+    });
+    if (active) {
+      return fail('CONFLICT', `已有进行中的周期「${active.title}」，请先完成该周期再开启新的 90 天`);
+    }
+    const baselineRefs = await getBaselineEvidenceIds(tx, gate.data.baselineReportId!);
+    if (baselineRefs.length === 0) return fail('PRECONDITION', '当前基线没有可绑定的有效证据');
+    const cycle = await tx.learningCycle.create({
+      data: {
+        title: input.title,
+        goal: input.goal,
+        deliverable: nullIfEmpty(input.deliverable),
+        startDate: input.startDate,
+        endDate,
+        status,
+        baselineRefs: stringifyArray(baselineRefs),
+      },
+      select: { id: true },
+    });
+    return ok({ cycleId: cycle.id });
   });
+  if (!created.ok) return created;
 
   revalidateCyclePages();
-  return ok({ cycleId: created.id });
+  return created;
 }
 
 /** 推进到下一阶段（校准→积累→交付），门槛不满足直接拒绝。 */

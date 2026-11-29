@@ -1,8 +1,8 @@
 /** v2.7.1 P0-6：tombstone、引用保护、活跃查询/播放与统一上传的隔离集成测试。 */
 
 import { randomBytes } from 'node:crypto';
-import { rmSync } from 'node:fs';
-import { afterAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { join, sep } from 'node:path';
 import { createTestDb } from '@/lib/__tests__/helpers/testDb';
 import { AUDIO_MAX_UPLOAD_BYTES, RECORDING_MAX_BYTES } from '@/lib/constants';
 
@@ -15,7 +15,8 @@ const { GET: getAudio } = await import('@/app/api/audio/[id]/route');
 const { GET: getRecording } = await import('@/app/api/recordings/[id]/route');
 const { POST: uploadAudioRoute } = await import('@/app/api/upload-audio/route');
 const { POST: uploadRecordingRoute } = await import('@/app/api/upload-recording/route');
-const { writeUploadedFile } = await import('@/lib/storage');
+const storage = await import('@/lib/storage');
+const { deleteUploadedFile, storageRoot, writeUploadedFile } = await import('@/lib/storage');
 
 afterAll(async () => {
   await prisma.$disconnect();
@@ -30,12 +31,29 @@ function wav(): Buffer {
   bytes.write('data', 36); bytes.writeUInt32LE(8000, 40);
   return bytes;
 }
+function ebmlId(id: number): Buffer {
+  const hex = id.toString(16).padStart(Math.ceil(id.toString(16).length / 2) * 2, '0');
+  return Buffer.from(hex, 'hex');
+}
+
+function ebmlElement(id: number, data: Buffer): Buffer {
+  return Buffer.concat([ebmlId(id), Buffer.from([0x80 | data.length]), data]);
+}
+
 function webm(seconds = 1): Buffer {
-  const duration = Buffer.alloc(8); duration.writeDoubleBE(seconds);
-  return Buffer.concat([
-    Buffer.from([0x1a, 0x45, 0xdf, 0xa3, 0x87, 0x42, 0x82, 0x84, ...Buffer.from('webm')]),
-    Buffer.from([0x18, 0x53, 0x80, 0x67, 0x90, 0x15, 0x49, 0xa9, 0x66, 0x8b, 0x44, 0x89, 0x88, ...duration]),
-  ]);
+  const duration = Buffer.alloc(8);
+  duration.writeDoubleBE(seconds);
+  const header = ebmlElement(0x1a45dfa3, ebmlElement(0x4282, Buffer.from('webm')));
+  const info = ebmlElement(0x1549a966, ebmlElement(0x4489, duration));
+  const track = ebmlElement(0xae, Buffer.concat([
+    ebmlElement(0xd7, Buffer.from([0x81])),
+    ebmlElement(0x83, Buffer.from([1])),
+    ebmlElement(0x86, Buffer.from('A_OPUS')),
+  ]));
+  const tracks = ebmlElement(0x1654ae6b, track);
+  const block = ebmlElement(0xa3, Buffer.from([0x81, 0, 0, 0]));
+  const cluster = ebmlElement(0x1f43b675, Buffer.concat([ebmlElement(0xe7, Buffer.alloc(4)), block]));
+  return Buffer.concat([header, ebmlElement(0x18538067, Buffer.concat([info, tracks, cluster]))]);
 }
 async function audio(title = 'test audio') {
   return prisma.audioAsset.create({ data: { title, filePath: `${randomBytes(8).toString('hex')}.wav`, mimeType: 'audio/wav' } });
@@ -209,14 +227,39 @@ describe('活跃查询与播放 API', () => {
       expect((await getAudio(new Request(`http://local/api/audio/${asset.id}`), { params: Promise.resolve({ id: asset.id }) })).status).toBe(404);
       expect((await getRecording(new Request(`http://local/api/recordings/${recording.id}`), { params: Promise.resolve({ id: recording.id }) })).status).toBe(404);
       expect(await prisma.transcript.count({ where: { id: transcript.id } })).toBe(1);
-      expect(stored.absolutePath).toContain('/storage/uploads/');
+      expect(stored.absolutePath).toContain(join(storageRoot(), 'uploads') + sep);
     } finally {
-      rmSync(stored.absolutePath, { force: true });
+      deleteUploadedFile(stored.relativePath);
     }
   });
 });
 
 describe('统一上传入口', () => {
+  beforeEach(async () => {
+    await prisma.learnerProfile.upsert({
+      where: { id: 'default' },
+      create: { id: 'default', recordingConsent: true },
+      update: { recordingConsent: true },
+    });
+  });
+
+  it('未取得录音同意时在读取和落盘前拒绝', async () => {
+    await prisma.learnerProfile.update({ where: { id: 'default' }, data: { recordingConsent: false } });
+    const form = new FormData();
+    form.append('file', new File([Uint8Array.from(webm())], 'denied.webm', { type: 'audio/webm' }));
+    const before = await prisma.recordingAsset.count();
+    const write = vi.spyOn(storage, 'writeUploadedFile');
+    try {
+      expect(await actions.uploadRecordingAction(form)).toMatchObject({
+        ok: false, code: 'PRECONDITION', error: expect.stringContaining('录音同意'),
+      });
+      expect(write).not.toHaveBeenCalled();
+      expect(await prisma.recordingAsset.count()).toBe(before);
+    } finally {
+      write.mockRestore();
+    }
+  });
+
   it('上传 Route 在解析前拒绝超限请求体', async () => {
     const audioResponse = await uploadAudioRoute(new Request('http://local/api/upload-audio', { method: 'POST', headers: { 'content-length': String(AUDIO_MAX_UPLOAD_BYTES + 100_000) } }));
     const recordingResponse = await uploadRecordingRoute(new Request('http://local/api/upload-recording', { method: 'POST', headers: { 'content-length': String(RECORDING_MAX_BYTES + 100_000) } }));
@@ -235,7 +278,7 @@ describe('统一上传入口', () => {
       const row = await prisma.audioAsset.findUniqueOrThrow({ where: { id: result.data.id } });
       expect(row.durationSec).toBe(1);
       expect(row.mimeType).toBe('audio/wav');
-      rmSync(new URL(`../../../../storage/uploads/${row.filePath}`, import.meta.url), { force: true });
+      deleteUploadedFile(row.filePath);
     }
     const invalid = new FormData();
     invalid.append('file', new File([Uint8Array.from(Buffer.from('fake audio'))], 'fake.wav', { type: 'audio/wav' }));
@@ -250,7 +293,7 @@ describe('统一上传入口', () => {
     valid.append('durationSec', '1');
     const result = await actions.uploadRecordingAction(valid);
     expect(result.ok, JSON.stringify(result)).toBe(true);
-    if (result.ok) rmSync(new URL(`../../../../storage/uploads/${result.data.filePath}`, import.meta.url), { force: true });
+    if (result.ok) deleteUploadedFile(result.data.filePath);
     const long = new FormData();
     long.append('file', new File([Uint8Array.from(webm(91))], 'recording.webm', { type: 'audio/webm' }));
     long.append('durationSec', '91');
@@ -262,5 +305,27 @@ describe('统一上传入口', () => {
     missingSession.append('file', new File([Uint8Array.from(webm())], 'recording.webm', { type: 'audio/webm' }));
     missingSession.append('sessionId', 'missing');
     expect(await actions.uploadRecordingAction(missingSession)).toMatchObject({ ok: false, code: 'NOT_FOUND' });
+  });
+
+  it('录音登记不调用外部 fetch/ASR；数据库失败时补偿删除本次文件', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('network must not be used'));
+    vi.spyOn(prisma.recordingAsset, 'create').mockRejectedValueOnce(new Error('forced db failure'));
+    const removeSpy = vi.spyOn(storage, 'deleteUploadedFile');
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const before = await prisma.recordingAsset.count();
+    const form = new FormData();
+    form.append('file', new File([Uint8Array.from(webm())], 'private.webm', { type: 'audio/webm' }));
+    form.append('durationSec', '1');
+    try {
+      const result = await actions.uploadRecordingAction(form);
+      expect(result).toMatchObject({ ok: false, code: 'INTERNAL', error: '录音登记失败，已清理本次文件' });
+      expect(fetchSpy).not.toHaveBeenCalled();
+      expect(await prisma.recordingAsset.count()).toBe(before);
+      expect(removeSpy).toHaveBeenCalledOnce();
+      const relativePath = removeSpy.mock.calls[0][0];
+      expect(() => storage.resolveUploadPath(relativePath)).toThrow();
+    } finally {
+      vi.restoreAllMocks();
+    }
   });
 });

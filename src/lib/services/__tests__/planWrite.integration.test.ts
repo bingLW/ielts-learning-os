@@ -16,6 +16,7 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { createTestDb } from '@/lib/__tests__/helpers/testDb';
+import { createDiagnosticBaselineFixture } from '@/lib/__tests__/helpers/diagnosticBaseline';
 
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn(), revalidateTag: vi.fn() }));
 
@@ -49,6 +50,7 @@ function baseInput(overrides: Partial<Parameters<typeof appendTaskFromCandidate>
 }
 
 beforeAll(async () => {
+  await createDiagnosticBaselineFixture(prisma, { active: true });
   await prisma.stage.create({
     data: {
       id: STAGE_ID,
@@ -265,6 +267,12 @@ describe('T06b appendTaskFromCandidate（Q6 唯一写入者）', () => {
         primarySkill: 'LISTENING',
       },
     });
+
+    await prisma.studySession.create({ data: {
+      taskId: 'done-actual-budget', startedAt: new Date(`${planDate}T01:00:00Z`), endedAt: new Date(`${planDate}T01:40:00Z`),
+      activeMinutes: 40, terminatedReason: 'COMPLETED', sessionDate: planDate, skill: 'LISTENING',
+      daySplits: { create: [{ date: planDate, minutes: 40 }] },
+    } });
 
     const result = await appendTaskFromCandidate(baseInput({ planDate, plannedMinutes: 20 }));
     expect(result.ok).toBe(true);

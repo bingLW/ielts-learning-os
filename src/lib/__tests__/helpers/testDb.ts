@@ -14,6 +14,7 @@ export interface TestDb {
 interface TestDbOptions {
   fixture?: 'empty' | 'seeded';
   temporaryRoot?: string;
+  connectionLimit?: number;
 }
 
 const require = createRequire(import.meta.url);
@@ -47,11 +48,12 @@ export async function createTestDb(options: TestDbOptions = {}): Promise<TestDb>
   const globalForPrisma = globalThis as unknown as { prisma?: PrismaClient };
   if (globalForPrisma.prisma) await globalForPrisma.prisma.$disconnect();
   delete globalForPrisma.prisma;
-  process.env.DATABASE_URL = `${databaseUrl}?connection_limit=1`;
+  process.env.DATABASE_URL = `${databaseUrl}?connection_limit=${options.connectionLimit ?? 1}`;
 
-  const { prisma } = await import('@/lib/prisma');
+  const { PrismaClient } = require('@prisma/client') as typeof import('@prisma/client');
+  const prisma = new PrismaClient({ log: ['warn', 'error'] });
   globalForPrisma.prisma = prisma;
-  await prisma.$queryRawUnsafe('PRAGMA journal_mode = MEMORY');
+  await prisma.$queryRawUnsafe('PRAGMA journal_mode = DELETE');
 
   if (options.fixture === 'seeded') {
     const { seedDatabase } = await import('../../../../prisma/seed');

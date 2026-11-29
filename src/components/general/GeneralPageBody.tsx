@@ -21,7 +21,6 @@ import {
 } from '@/lib/constants';
 import type { AllocationSkill, CefrLevel } from '@/lib/types';
 import type { TrackGateResult } from '@/lib/domain/tracks';
-import { buttonClass } from '@/components/ui/Button';
 import { Card } from '@/components/ui/Card';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { TagBadge } from '@/components/ui/StatusBadge';

@@ -12,7 +12,8 @@
  * （读 → 调这里 → 返回）。任何"if 未确认 / if 模板为 0"的分支都不允许再出现在查询层。
  *
  * 分支顺序**不可重排**（它是文档写明的优先级，且顺序本身就是语义）：
- * 1. `DailyBudget` 显式设定 → 最高优先，原样透传；
+ * 0. 本次预览/确认的显式覆盖 → 与确认后 `DailyBudget` 使用同一解析入口；
+ * 1. `DailyBudget` 显式设定 → 无本次覆盖时最高优先，原样透传；
  * 2. 配置存在但**用户从未确认** → 只用 `defaultDailyMinutes` 作建议值；
  * 3. 模板该星期 > 0 → 按模板；
  * 4. 模板该星期 == 0 → 休息日（不是"回落到 60"）；
@@ -22,7 +23,7 @@
  * 可用时间，UI 必须能区分"用户说每天 60 分钟"和"系统猜你每天 60 分钟"。
  */
 
-import { BUDGET_INITIAL_SUGGESTION, BUDGET_MINUTES_MAX } from '@/lib/constants';
+import { BUDGET_INITIAL_SUGGESTION, BUDGET_MINUTES_MAX, BUDGET_MINUTES_MIN, tierCodeOf } from '@/lib/constants';
 import { dayOfWeek } from '@/lib/date';
 import type { BudgetSource, BudgetType } from '@/lib/types';
 
@@ -49,29 +50,45 @@ export interface WeekdayProfile {
 /**
  * 星期模板的兜底值：全 60 + 周日休息。
  *
- * 只在 `weekdayProfiles` 缺失或损坏时使用。注意它**只在配置存在时**才参与分支 3/4；
+ * 只在 `weekdayProfiles` 缺失时使用。注意它**只在配置存在时**才参与分支 3/4；
  * 没有配置行时走分支 5（初始建议），不会走到这里 —— 这正是本次修正的关键差别。
  */
 const WEEKDAY_PROFILE_FALLBACK = [60, 60, 60, 60, 60, 60, 0];
 
-/** 解析 `weekdayProfiles` JSON；损坏时回落到「全 60 + 周日休息」。 */
+/** 预算唯一合法形态：0（休息日）或 1–600 的整数。 */
+export function assertBudgetMinutes(minutes: number): number {
+  if (!Number.isInteger(minutes) || minutes < 0 || minutes > BUDGET_MINUTES_MAX
+    || (minutes > 0 && minutes < BUDGET_MINUTES_MIN)) {
+    throw new Error(`预算必须为 0 或 ${BUDGET_MINUTES_MIN}–${BUDGET_MINUTES_MAX} 之间的整数`);
+  }
+  return minutes;
+}
+
+/** 缺失时使用默认模板；已存在但损坏的配置必须抛错，不能伪装成休息日。 */
 export function parseWeekdayProfiles(raw: string | null | undefined): number[] {
   if (!raw) return [...WEEKDAY_PROFILE_FALLBACK];
+  let parsed: unknown;
   try {
-    const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed) || parsed.length !== 7) return [...WEEKDAY_PROFILE_FALLBACK];
-    return parsed.map((value) => {
-      const n = Number(value);
-      return Number.isFinite(n) && n >= 0 && n <= BUDGET_MINUTES_MAX ? Math.round(n) : 0;
-    });
+    parsed = JSON.parse(raw);
   } catch {
-    return [...WEEKDAY_PROFILE_FALLBACK];
+    throw new Error('星期预算模板不是合法 JSON');
   }
+  if (!Array.isArray(parsed) || parsed.length !== 7) {
+    throw new Error('星期预算模板必须包含 7 个整数');
+  }
+  return parsed.map((value) => {
+    if (typeof value !== 'number') throw new Error('星期预算模板必须包含 7 个整数');
+    return assertBudgetMinutes(value);
+  });
 }
 
 /** 解析所需的原始数据（由查询层读好后传进来，本函数不碰数据库）。 */
 export interface BudgetResolveInput {
   date: string;
+  /** 本次预览/确认显式覆盖的分钟数；优先级高于已落库预算。 */
+  overrideMinutes?: number;
+  /** 重排入口显式声明的休息日状态；缺省由覆盖分钟数推导。 */
+  overrideIsRestDay?: boolean;
   /** 该日期的 `DailyBudget` 行（没有则为 null）。 */
   daily: {
     id: string;
@@ -98,8 +115,31 @@ export interface BudgetResolveInput {
 export function resolveEffectiveBudget(input: BudgetResolveInput): EffectiveBudget {
   const { date, daily, settings } = input;
 
+  // ── 0. 本次操作的显式预算 → 与确认后 DailyBudget 使用同一解析入口 ──
+  if (input.overrideMinutes !== undefined) {
+    const minutes = assertBudgetMinutes(input.overrideMinutes);
+    const isRestDay = input.overrideIsRestDay ?? minutes === 0;
+    if (isRestDay !== (minutes === 0)) {
+      throw new Error('休息日状态必须与 0 分钟预算一致');
+    }
+    return {
+      date,
+      minutes,
+      isRestDay,
+      tierCode: minutes === 0 ? 'REST' : tierCodeOf(minutes),
+      budgetType: isRestDay ? 'REST_DAY' : 'CUSTOM',
+      source: 'USER',
+      isSuggestion: false,
+      budgetId: null,
+    };
+  }
+
   // ── 1. 用户显式设定过这一天 → 原样采纳 ──
   if (daily) {
+    assertBudgetMinutes(daily.plannedAvailableMinutes);
+    if (daily.isRestDay !== (daily.plannedAvailableMinutes === 0)) {
+      throw new Error('DailyBudget 的休息日状态与分钟数不一致，请先修正预算');
+    }
     return {
       date,
       minutes: daily.plannedAvailableMinutes,
@@ -113,13 +153,16 @@ export function resolveEffectiveBudget(input: BudgetResolveInput): EffectiveBudg
   }
 
   // ── 2. 配置存在但用户从未确认 → 只是建议，不冒充真实可用时间 ──
+  if (settings) assertBudgetMinutes(settings.defaultDailyMinutes);
+
+  // ── 2. 配置存在但用户从未确认 → 只是建议，不冒充真实可用时间 ──
   if (settings && !settings.isUserConfirmed) {
     return {
       date,
       minutes: settings.defaultDailyMinutes,
-      isRestDay: false,
-      tierCode: null,
-      budgetType: 'PRESET',
+      isRestDay: settings.defaultDailyMinutes === 0,
+      tierCode: settings.defaultDailyMinutes === 0 ? 'REST' : null,
+      budgetType: settings.defaultDailyMinutes === 0 ? 'REST_DAY' : 'PRESET',
       source: 'DEFAULT_SUGGESTION',
       isSuggestion: true,
       budgetId: null,
@@ -157,16 +200,17 @@ export function resolveEffectiveBudget(input: BudgetResolveInput): EffectiveBudg
     };
   }
 
-  // ── 5. 没有配置行（或配置损坏到拿不到分钟）→ 初始建议，必须标记为建议 ──
+  // ── 5. 没有配置行 → 初始建议，必须标记为建议 ──
   //
   // 这一条是本次修正的实质：旧 `getBudgetRange` 在这里按星期模板算，于是
   // 「没有配置 + 周日」变成了"0 分钟休息日"，与计划引擎的"建议 60 分钟"打架。
+  const minutes = settings?.defaultDailyMinutes ?? BUDGET_INITIAL_SUGGESTION;
   return {
     date,
-    minutes: settings?.defaultDailyMinutes ?? BUDGET_INITIAL_SUGGESTION,
-    isRestDay: false,
-    tierCode: null,
-    budgetType: 'PRESET',
+    minutes,
+    isRestDay: minutes === 0,
+    tierCode: minutes === 0 ? 'REST' : null,
+    budgetType: minutes === 0 ? 'REST_DAY' : 'PRESET',
     source: 'DEFAULT_SUGGESTION',
     isSuggestion: true,
     budgetId: null,

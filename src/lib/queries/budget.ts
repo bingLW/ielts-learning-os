@@ -3,7 +3,7 @@
  *
  * **本文件不再包含任何预算解析逻辑。**
  *
- * 解析只有一处：`domain/budget.resolveEffectiveBudget`（纯函数，五个分支的顺序即优先级）。
+ * 解析只有一处：`domain/budget.resolveEffectiveBudget`（纯函数，六个分支的顺序即优先级）。
  * 这里只做两件事：把 `DailyBudget` / `PlannerSettings` 读出来，交给它算；把结果返回。
  *
  * 为什么要这样收口（v2.7 R-2 的读侧翻版）：原先 `getEffectiveBudget`（逐日）与
@@ -18,6 +18,7 @@
  * （`domain/__tests__/budgetResolve.test.ts` 的等价性用例守着这一点）。
  *
  * 预算解析优先级（自高到低，实现见 `domain/budget.ts`）：
+ * 0. 本次预览/确认传入的显式覆盖（只影响本次解析，不直接写库）
  * 1. `DailyBudget`（该日期已被用户显式设定）
  * 2. `PlannerSettings.weekdayProfiles[星期]`（按星期模板）
  * 3. `PlannerSettings.defaultDailyMinutes`（初始建议值，标记为建议，不是真实可用时间）
@@ -27,9 +28,8 @@
  */
 
 import type { Prisma } from '@prisma/client';
-import { BUDGET_MINUTES_MAX, BUDGET_MINUTES_MIN } from '@/lib/constants';
 import { resolveBusinessDate } from '@/lib/businessTime';
-import { resolveEffectiveBudget, type EffectiveBudget, type WeekdayProfile } from '@/lib/domain/budget';
+import { assertBudgetMinutes, resolveEffectiveBudget, type EffectiveBudget, type WeekdayProfile } from '@/lib/domain/budget';
 import { prisma } from '@/lib/prisma';
 import type { BudgetTierCode, BudgetType } from '@/lib/types';
 
@@ -62,6 +62,8 @@ export { parseWeekdayProfiles } from '@/lib/domain/budget';
 export async function getEffectiveBudget(
   dateParam?: string,
   db: BudgetReader = prisma,
+  overrideMinutes?: number,
+  overrideIsRestDay?: boolean,
 ): Promise<EffectiveBudget> {
   const date = await resolveBusinessDate(dateParam);
   const [daily, settings] = await Promise.all([
@@ -69,7 +71,7 @@ export async function getEffectiveBudget(
     getPlannerSettings(db),
   ]);
 
-  return resolveEffectiveBudget({ date, daily, settings });
+  return resolveEffectiveBudget({ date, daily, settings, overrideMinutes, overrideIsRestDay });
 }
 
 /**
@@ -81,27 +83,36 @@ export async function getEffectiveBudget(
  */
 export async function getBudgetRange(
   dates: string[],
+  overrides: ReadonlyMap<string, { minutes: number; isRestDay?: boolean }> = new Map(),
+  db: BudgetReader = prisma,
 ): Promise<Map<string, EffectiveBudget>> {
   const [dailyRows, settings] = await Promise.all([
-    prisma.dailyBudget.findMany({ where: { date: { in: dates } } }),
-    getPlannerSettings(),
+    db.dailyBudget.findMany({ where: { date: { in: dates } } }),
+    getPlannerSettings(db),
   ]);
   const byDate = new Map(dailyRows.map((row) => [row.date, row]));
 
   const out = new Map<string, EffectiveBudget>();
   for (const date of dates) {
-    out.set(date, resolveEffectiveBudget({ date, daily: byDate.get(date) ?? null, settings }));
+    const override = overrides.get(date);
+    out.set(date, resolveEffectiveBudget({
+      date,
+      daily: byDate.get(date) ?? null,
+      settings,
+      overrideMinutes: override?.minutes,
+      overrideIsRestDay: override?.isRestDay,
+    }));
   }
   return out;
 }
 
 /** 校验候选预算是否在合法区间内（0 表示休息日，单独放行）。 */
 export function clampBudgetMinutes(minutes: number): number | null {
-  if (!Number.isFinite(minutes)) return null;
-  const rounded = Math.round(minutes);
-  if (rounded === 0) return 0;
-  if (rounded < BUDGET_MINUTES_MIN || rounded > BUDGET_MINUTES_MAX) return null;
-  return rounded;
+  try {
+    return assertBudgetMinutes(minutes);
+  } catch {
+    return null;
+  }
 }
 
 /** 该周（ISO 周一为起点）的周目标。 */

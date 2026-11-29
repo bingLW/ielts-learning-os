@@ -23,8 +23,7 @@ import { activatePlanSchema } from '@/lib/schema/diagnostics';
 import { fail, failValidation } from '@/lib/result';
 import type { ActionResult, ModuleId, SkillId } from '@/lib/types';
 
-const PROPOSAL_WINDOWS = ['7D', '30D', '90D'] as const;
-type ProposalWindow = (typeof PROPOSAL_WINDOWS)[number];
+type ProposalWindow = '7D' | '30D' | '90D';
 type ProposalSkill = DiagnosticSkill | 'META';
 
 /** 诊断域与计划域的显式映射；未知技能没有默认项。 */

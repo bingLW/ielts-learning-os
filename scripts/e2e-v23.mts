@@ -51,6 +51,18 @@ interface Statistic {
   title: string;
 }
 
+type TypeWordsBackupFixture = {
+  val: {
+    dict: {
+      val: {
+        word: {
+          bookList: Array<{ statistics: Statistic[] }>;
+        };
+      };
+    };
+  };
+};
+
 function statistic(startMin: number, endMin: number, title: string): Statistic {
   const start = DAY_START + startMin * 60_000;
   const end = DAY_START + endMin * 60_000;
@@ -95,7 +107,7 @@ async function main() {
     sourceRef: `e2e-${index}`,
   }));
 
-  const backup = buildTypeWordsBackup({ deckId: 'e2e-deck', title: 'E2E 词库', words }) as any;
+  const backup = buildTypeWordsBackup({ deckId: 'e2e-deck', title: 'E2E 词库', words }) as TypeWordsBackupFixture;
   backup.val.dict.val.word.bookList[0].statistics = [
     statistic(0, 20, '上午'),
     statistic(10, 30, '上午续'),

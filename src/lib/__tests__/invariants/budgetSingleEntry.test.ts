@@ -44,11 +44,10 @@ function combinesBudgetTables(source: string): boolean {
   return /\.dailyBudget\b/.test(source) && /\.weeklyTarget\b/.test(source);
 }
 
-/** 预算的唯一合法写入口（upsert 两张表，不解析有效预算）。 */
 const ALLOWLIST: { file: string; reason: string }[] = [
   {
-    file: 'src/lib/actions/budget.ts',
-    reason: '预算/周目标的唯一写入口；它写表，不解析「有效预算」',
+    file: 'src/lib/actions/planner.ts',
+    reason: '两个独立、显式确认的写入口分别保存当日预算和周建议；不拼接有效预算',
   },
 ];
 

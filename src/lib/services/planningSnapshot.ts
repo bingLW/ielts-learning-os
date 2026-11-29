@@ -16,7 +16,7 @@
  */
 
 import type { StageCode } from '@/lib/types';
-import { addDays, listDateRange, diffDays, toBusinessDate } from '@/lib/date';
+import { addDays, listDateRange, diffDays, endOfBusinessDay, toBusinessDate } from '@/lib/date';
 import { STAGE_CODES, WEAKNESS_WINDOW_DAYS } from '@/lib/constants';
 import { DEFAULT_WEIGHTS, rankDecisions, scoreCandidate, toFactorsJson, type TaskPriorityDecisionDraft } from '@/lib/domain/taskPriority';
 import type { PrerequisiteContext, TaskCandidateDraft } from '@/lib/domain/taskCandidate';
@@ -44,9 +44,11 @@ import type { Prisma } from '@prisma/client';
 import { suggestProfileConfidence } from '@/lib/domain/profile';
 import { prisma } from '@/lib/prisma';
 import { getBudgetRange, getEffectiveBudget, getPlannerSettings } from '@/lib/queries/budget';
-import { loadPlanEngineContext } from '@/lib/queries/planning';
+import { resolveActivePlanningGoal } from '@/lib/queries/goals';
+import { loadPlanEngineContext, plannerPolicyRatios } from '@/lib/queries/planning';
 import { fail, ok } from '@/lib/result';
-import type { ActionResult, EvidenceConfidence, LearningTrack, SkillId } from '@/lib/types';
+import { invalidEvidenceReason, isIndependentEvidence } from '@/lib/services/readiness';
+import type { ActionResult, EvidenceConfidence, LearningTrack, SkillId, TaskPriority } from '@/lib/types';
 
 /** 快照用途（与 `PlanningSnapshot.purpose` 一致）。 */
 export const PLANNING_SNAPSHOT_PURPOSES = [
@@ -70,6 +72,7 @@ export interface MissingInputItem {
 export interface PlanEngineContextV27 {
   asOfDate: string;
   horizonDays: number;
+  baselineReportId: string | null;
   stage: { id: string; code: StageCode; profileCode: string | null };
   goal: {
     track: LearningTrack;
@@ -134,6 +137,18 @@ export interface BuildPlanningSnapshotInput {
   persist?: boolean;
   layer?: PlanningLayer | null;
   proposalId?: string;
+  /** 本次计划显式覆盖 asOfDate 当日预算；进入 hash 与 budgetJson。 */
+  budgetOverrideMinutes?: number;
+  budgetOverrideIsRestDay?: boolean;
+  /** REPLAN 预览 token 的确定性快照 ID；确认时用同一 ID 落库。 */
+  snapshotId?: string;
+  /** 已保存草稿的身份；输入变化后必须重新保存，不能静默换快照。 */
+  draftId?: string | null;
+  /** REPLAN 快照必须包含当前任务与实际分钟，不能沿用空占位。 */
+  existingTaskKeys?: string[];
+  actualMinutesToday?: number;
+  /** 规划确认事务内复用同一连接；缺省使用全局客户端。 */
+  db?: Prisma.TransactionClient;
 }
 
 /** 官方四项（缺口与画像的 OFFICIAL 维度）。 */
@@ -151,6 +166,56 @@ function weightsVersionOf(raw: string | null | undefined): string {
   }
 }
 
+function diagnosticCoverageBySkill(
+  report: { coverageJson: string | null; session: { snapshots: { skill: string; coverageJson: string | null }[] } } | null,
+): Record<string, number | null> {
+  const result: Record<string, number | null> = Object.fromEntries(OFFICIAL_SKILLS.map((skill) => [skill, null]));
+  if (!report) return result;
+  let rows: Array<Record<string, unknown>> = [];
+  try {
+    const parsed: unknown = typeof report.coverageJson === 'string' ? JSON.parse(report.coverageJson) : [];
+    if (Array.isArray(parsed)) rows = parsed.filter((row): row is Record<string, unknown> => Boolean(row) && typeof row === 'object');
+  } catch {
+    rows = [];
+  }
+  for (const skill of OFFICIAL_SKILLS) {
+    const row = rows.find((entry) => entry.skill === skill);
+    const candidates: unknown[] = [row?.coverageRatio];
+    const snapshot = report.session.snapshots.find((entry) => entry.skill === skill);
+    if (snapshot) {
+      try {
+        const parsed: unknown = typeof snapshot.coverageJson === 'string' ? JSON.parse(snapshot.coverageJson) : null;
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          candidates.push((parsed as Record<string, unknown>).ratio);
+        }
+      } catch {
+        candidates.push(null);
+      }
+    }
+    result[skill] = candidates.find((value): value is number =>
+      typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 1,
+    ) ?? null;
+  }
+  return result;
+}
+
+type PlanningReader = typeof prisma | Prisma.TransactionClient;
+
+export async function resolvePlanningStage(
+  stageId?: string,
+  db: PlanningReader = prisma,
+) {
+  if (stageId) {
+    const stage = await db.stage.findUnique({ where: { id: stageId } });
+    return stage && (stage.status === 'ACTIVE' || (stage.code === 'S0_PREP' && stage.status === 'NOT_STARTED'))
+      ? stage
+      : null;
+  }
+  const active = await db.stage.findFirst({ where: { status: 'ACTIVE' }, orderBy: { sortOrder: 'asc' } });
+  if (active) return active;
+  return db.stage.findFirst({ where: { code: 'S0_PREP', status: 'NOT_STARTED' } });
+}
+
 /**
  * 装配并落库计划输入快照。
  *
@@ -159,6 +224,7 @@ function weightsVersionOf(raw: string | null | undefined): string {
 export async function buildPlanningSnapshot(
   input: BuildPlanningSnapshotInput,
 ): Promise<ActionResult<PlanningSnapshotResult>> {
+  const db: PlanningReader = input.db ?? prisma;
   const missing: MissingInputItem[] = [];
   const warnings: string[] = [];
 
@@ -167,19 +233,20 @@ export async function buildPlanningSnapshot(
   }
 
   // ── ③ 阶段（blocking：PlanTask.stageId 必填） ──
-  const stage = input.stageId
-    ? await prisma.stage.findUnique({ where: { id: input.stageId } })
-    : await prisma.stage.findFirst({ where: { status: 'ACTIVE' }, orderBy: { sortOrder: 'asc' } });
+  const stage = await resolvePlanningStage(input.stageId, db);
   if (!stage) {
-    return fail('PRECONDITION', '还没有激活的学习阶段，无法生成计划（先完成阶段设置）');
+    return fail('PRECONDITION', '还没有可用学习阶段，无法生成计划（先完成首次使用设置）');
   }
 
   const planDate = input.planDate ?? input.asOfDate;
 
   // ── ② 预算（唯一入口） + ⑦ 近期执行 ──
-  const budget = await getEffectiveBudget(input.asOfDate);
+  const budget = await getEffectiveBudget(input.asOfDate, db, input.budgetOverrideMinutes, input.budgetOverrideIsRestDay);
   const dates = listDateRange(input.asOfDate, addDays(input.asOfDate, Math.max(1, input.horizonDays) - 1));
-  const budgetMap = await getBudgetRange(dates);
+  const budgetOverrides = input.budgetOverrideMinutes === undefined
+    ? undefined
+    : new Map([[input.asOfDate, { minutes: input.budgetOverrideMinutes, isRestDay: input.budgetOverrideIsRestDay }]]);
+  const budgetMap = await getBudgetRange(dates, budgetOverrides, db);
   const budgetDays = dates.map((date) => {
     const day = budgetMap.get(date);
     return { date, minutes: day?.minutes ?? 0, isRestDay: day?.isRestDay ?? false };
@@ -195,7 +262,7 @@ export async function buildPlanningSnapshot(
       id: stage.id,
       code: stage.code,
       profileCode: stage.profileCode,
-    });
+    }, [], db);
   } catch (error) {
     return fail(
       'PRECONDITION',
@@ -204,31 +271,16 @@ export async function buildPlanningSnapshot(
   }
 
   // ── ① 目标（degraded） ──
-  // ⚠️ `orderBy` 是**必须**的（`41 §9.1` C-J）：`seedLearningGoals()` 按 `GOAL_TYPES`
-  // 建了 3 条 `status='ACTIVE'` 的目标，没有排序时取到哪一条由 SQLite 的插入顺序决定
-  // —— 而 `goalRelevance` 的两个输入（`targetDate` / `skillTargets`）都来自这一行。
-  // 取错目标 = 相关度算错，且**没有任何报错**；换台机器结果就变。
-  // "三条 ACTIVE 本身可疑"是数据问题（不在本改动范围）；这里只保证**取哪一条是确定的**。
-  const goalRow = await prisma.learningGoal.findFirst({
-    where: { status: 'ACTIVE' },
-    orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
-  });
-  // 有在跑的周期 = `CALIBRATION|BUILD|DELIVER` 且未归档。评分层的 `goalRelevance`
-  // 只在有周期时才敢用 90 天公式（见 `domain/taskPriority.ts` 的注释）。
-  const activeCycle = await prisma.learningCycle.findFirst({
+  const goalRow = await resolveActivePlanningGoal(db);
+  const activeCycle = await db.learningCycle.findFirst({
     where: { archivedAt: null, status: { in: ['CALIBRATION', 'BUILD', 'DELIVER'] } },
     select: { id: true },
   });
   const goal = goalRow
     ? {
-        track: 'IELTS_PREPARATION' as LearningTrack,
+        track: goalRow.track,
         targetValue: goalRow.targetValue,
         targetDate: goalRow.targetDate,
-        // 这里**刻意不**先 `.filter(v => typeof v === 'number')`：
-        // `LearningGoal.min*` 是 `Float?`，null 会经 `Object.fromEntries` 原样进来，
-        // 而 `parseSkillTargets()` 自己就负责把它们丢掉（A-4：守卫在函数入口，
-        // 不在调用方）。留着那道 filter 会让人以为函数离不开它 —— 下一个调用点
-        // 就不会知道要写，而函数那时仍然"看起来是对的"。
         skillTargets: parseSkillTargets(
           Object.fromEntries([
             ['LISTENING', goalRow.minListening],
@@ -250,22 +302,47 @@ export async function buildPlanningSnapshot(
   }
 
   // ── ④⑤ 画像 + 证据 → 缺口信号 ──
-  const [profiles, evidenceRows] = await Promise.all([
-    prisma.skillProfile.findMany({ where: { skill: { in: [...OFFICIAL_SKILLS] } } }),
-    prisma.evidenceRecord.findMany({
-      where: { skill: { in: [...OFFICIAL_SKILLS] } },
+  const asOfEnd = endOfBusinessDay(input.asOfDate, input.timeZone);
+  const [profiles, evidenceRows, baselineReport] = await Promise.all([
+    db.skillProfile.findMany({ where: { skill: { in: [...OFFICIAL_SKILLS] } } }),
+    db.evidenceRecord.findMany({
+      where: {
+        skill: { in: [...OFFICIAL_SKILLS] },
+        archivedAt: null,
+        createdAt: { lt: asOfEnd },
+      },
       select: {
         id: true,
         skill: true,
         evidenceType: true,
         assistanceLevel: true,
         score: true,
+        scoreReason: true,
+        outputText: true,
+        evidenceAnchor: true,
+        dimensionsJson: true,
+        conditionJson: true,
+        taskId: true,
+        sessionId: true,
+        artifactId: true,
         createdAt: true,
+        archivedAt: true,
       },
       orderBy: { createdAt: 'desc' },
       take: 500,
     }),
+    db.placementReport.findFirst({
+      where: { status: 'ACTIVE_BASELINE', confirmedAt: { not: null } },
+      orderBy: { createdAt: 'desc' },
+      select: {
+        id: true,
+        coverageJson: true,
+        session: { select: { snapshots: { select: { skill: true, coverageJson: true } } } },
+      },
+    }),
   ]);
+  const baselineReportId = baselineReport?.id ?? null;
+  const diagnosticCoverage = diagnosticCoverageBySkill(baselineReport);
   /**
    * 近 28 天的错题（`Mistake`）按技能聚合成 `repeatedErrorCount`（`41 §9.1` C-H 的另一半）。
    *
@@ -284,7 +361,7 @@ export async function buildPlanningSnapshot(
    *    而"这个维度根本没练过"由 `evidenceQuestions === 0` 表达，两者在评分层分开处理。
    */
   const windowStartDate = addDays(input.asOfDate, -(WEAKNESS_WINDOW_DAYS - 1));
-  const mistakeRows = await prisma.mistake.findMany({
+  const mistakeRows = await db.mistake.findMany({
     where: {
       archivedAt: null,
       studyRecord: { recordDate: { gte: windowStartDate, lte: input.asOfDate } },
@@ -298,6 +375,7 @@ export async function buildPlanningSnapshot(
     repeatedBySkill.set(skill, (repeatedBySkill.get(skill) ?? 0) + 1);
   }
 
+  const validEvidenceRows = evidenceRows.filter((row) => invalidEvidenceReason(row) === null);
   if (profiles.length === 0) {
     missing.push({
       key: 'PROFILE',
@@ -306,7 +384,7 @@ export async function buildPlanningSnapshot(
       hint: '做一次诊断或在「画像」页记录一次评估，四技能才有方向（当前一律按 UNKNOWN 处理）',
     });
   }
-  if (evidenceRows.length === 0) {
+  if (validEvidenceRows.length === 0) {
     missing.push({
       key: 'EVIDENCE',
       label: '能力证据',
@@ -316,8 +394,8 @@ export async function buildPlanningSnapshot(
   }
 
   const signals: SkillGapSignal[] = OFFICIAL_SKILLS.map((skill) => {
-    const rows = evidenceRows.filter((row) => row.skill === skill);
-    const independent = rows.filter((row) => row.assistanceLevel === 'A0');
+    const rows = validEvidenceRows.filter((row) => row.skill === skill);
+    const independent = rows.filter(isIndependentEvidence);
     const scored = rows.filter((row) => typeof row.score === 'number');
     const latest = rows[0]?.createdAt ?? null;
     const confidence = (profiles.find((row) => row.skill === skill)?.confidence ??
@@ -341,10 +419,9 @@ export async function buildPlanningSnapshot(
       evidenceCount: rows.length,
       evidenceQuestions: scored.length,
       freshnessDays: latest ? diffDays(toBusinessDate(latest, input.timeZone), input.asOfDate) : null,
-      coverageRatio: null,
-      // `accuracyDelta` 仍缺真值（需要分题型正确率，当前证据行没有这个维度）→ `null` = 不知道；
-      // 不能传 0，那等于告诉严重度公式"已确认该维度没有任何问题"
-      accuracyDelta: null,
+      coverageRatio: diagnosticCoverage[skill],
+      // 诊断覆盖率来自当前已确认基线；没有基线或覆盖率缺失时保持 null。
+      accuracyDelta: legacy.skillAccuracyDeltas.get(skill)?.accuracyDelta ?? null,
       repeatedErrorCount: repeatedBySkill.get(skill) ?? 0,
       evidenceIds: rows.slice(0, 20).map((row) => row.id),
       missingEvidence: suggestion.gaps,
@@ -363,16 +440,16 @@ export async function buildPlanningSnapshot(
 
   // ── ⑦ 近期执行（只读 DaySplit，不读 actualMinutes 快照） ──
   const [last7, last30] = await Promise.all([
-    prisma.studySessionDaySplit.aggregate({
+    db.studySessionDaySplit.aggregate({
       where: { date: { gte: addDays(input.asOfDate, -6), lte: input.asOfDate } },
       _sum: { minutes: true },
     }),
-    prisma.studySessionDaySplit.aggregate({
+    db.studySessionDaySplit.aggregate({
       where: { date: { gte: addDays(input.asOfDate, -29), lte: input.asOfDate } },
       _sum: { minutes: true },
     }),
   ]);
-  const activeDaysLast7 = await prisma.studySessionDaySplit
+  const activeDaysLast7 = await db.studySessionDaySplit
     .groupBy({ by: ['date'], where: { date: { gte: addDays(input.asOfDate, -6), lte: input.asOfDate } } })
     .then((rows) => rows.length);
   const execution = {
@@ -382,11 +459,15 @@ export async function buildPlanningSnapshot(
   };
 
   // ── 配置（先于候选采集：评分要用 `minTaskMinutes` 与 `weightsVersion`） ──
-  const settings = await getPlannerSettings();
+  const settings = await getPlannerSettings(db);
   const weightsVersion = weightsVersionOf(settings?.priorityPolicy);
+  const { bufferRatio } = plannerPolicyRatios(settings?.priorityPolicy);
   const config = {
     minTaskMinutes: settings?.minTaskMinutes ?? 5,
     weightsVersion,
+    p0CapRatio: legacy.p0CapRatio,
+    coreMinRatio: legacy.coreMinRatio,
+    bufferRatio,
     gapMinSeverity: 0.15,
     profileReviewDays: { LOW: 14, MEDIUM: 30, HIGH: 90 },
     estimateModelVersion: ESTIMATE_MODEL_VERSION,
@@ -404,12 +485,13 @@ export async function buildPlanningSnapshot(
         asOfDate: input.asOfDate,
         timeZone: input.timeZone,
         minTaskMinutes: config.minTaskMinutes,
+        db,
       })
     : null;
   if (proposal && !proposal.ok) return fail(proposal.code, proposal.error);
 
   const proposalSource = proposal?.data ?? null;
-  const collected = await collectCandidates({ asOfDate: input.asOfDate, gaps: allGaps });
+  const collected = await collectCandidates({ asOfDate: input.asOfDate, gaps: allGaps, db: input.db });
   const pool = proposalSource
     ? [
         ...collected.candidates.filter((candidate) =>
@@ -417,7 +499,7 @@ export async function buildPlanningSnapshot(
         ...proposalSource.candidates,
       ]
     : collected.candidates;
-  const calibrated = await calibrateCandidatesFromHistory(pool, input.asOfDate);
+  const calibrated = await calibrateCandidatesFromHistory(pool, input.asOfDate, db);
   if (collected.degraded.length > 0) {
     missing.push({
       key: 'CANDIDATES',
@@ -434,7 +516,7 @@ export async function buildPlanningSnapshot(
     });
   }
 
-  const prerequisites = await buildPrerequisiteContext(calibrated, stage.code as StageCode);
+  const prerequisites = await buildPrerequisiteContext(calibrated, stage.code as StageCode, db);
   const scored = calibrated.map((row) =>
     scoreCandidate(row, {
       asOfDate: input.asOfDate,
@@ -461,6 +543,7 @@ export async function buildPlanningSnapshot(
     asOfDate: input.asOfDate,
     horizonDays: input.horizonDays,
     layer: input.layer ?? null,
+    baselineReportId,
     stage: { code: stage.code, profileCode: stage.profileCode },
     goal,
     budget: {
@@ -490,14 +573,43 @@ export async function buildPlanningSnapshot(
       : null,
     replan:
       input.purpose === 'REPLAN'
-        ? { planDate, existingTaskKeys: [], actualMinutesToday: null }
+        ? {
+            planDate,
+            existingTaskKeys: [...(input.existingTaskKeys ?? [])].sort(),
+            actualMinutesToday: input.actualMinutesToday ?? null,
+          }
         : null,
   });
 
   const validation = { ok: true, missing, warnings };
+  const draft = input.draftId
+    ? await db.planningSnapshot.findUnique({
+        where: { id: input.draftId },
+        select: { id: true, purpose: true, asOfDate: true, inputHash: true },
+      })
+    : null;
+  if (input.draftId && (!draft || draft.purpose !== input.purpose
+    || draft.asOfDate !== input.asOfDate || draft.inputHash !== hash)) {
+    return fail('CONFLICT', '草稿输入已变化或草稿不存在，请重新保存草稿后再预览');
+  }
+  const promotedPriorities = draft
+    ? await db.taskPriorityDecision.findMany({
+        where: { snapshotId: draft.id },
+        select: { priority: true, candidate: { select: { candidateKey: true } } },
+      })
+    : [];
+  const priorityByKey = new Map(
+    promotedPriorities.map((row) => [row.candidate.candidateKey, row.priority] as const),
+  );
+  const effectiveDecisions = rankDecisions(decisions.map((decision) => {
+    const priority = priorityByKey.get(decision.candidateKey);
+    return priority ? { ...decision, priority: priority as TaskPriority } : decision;
+  }));
+  const effectiveCandidates = canonicalCandidateOrder(calibrated, effectiveDecisions);
   const context: PlanEngineContextV27 = {
     asOfDate: input.asOfDate,
     horizonDays: input.horizonDays,
+    baselineReportId,
     stage: { id: stage.id, code: stage.code as StageCode, profileCode: stage.profileCode },
     goal,
     budget,
@@ -506,8 +618,8 @@ export async function buildPlanningSnapshot(
     gaps: split.gaps,
     uncertainties: split.uncertainties,
     unknowns: split.unknowns,
-    candidates: orderedCandidates,
-    decisions,
+    candidates: effectiveCandidates,
+    decisions: effectiveDecisions,
     execution,
     validation,
     proposal: proposalSource
@@ -522,16 +634,19 @@ export async function buildPlanningSnapshot(
 
   if (input.persist === false) {
     return ok({
-      snapshotId: `preview-${hash.slice(0, 24)}`,
+      snapshotId: draft?.id ?? `preview-${hash.slice(0, 24)}`,
       inputHash: hash,
-      reused: false,
+      reused: Boolean(draft),
       ruleVersion: RULE_VERSION,
       weightsVersion,
       context,
     });
   }
 
-  const existing = await prisma.planningSnapshot.findUnique({
+  const withPlanningTransaction = <T>(work: (tx: Prisma.TransactionClient) => Promise<T>): Promise<T> =>
+    input.db ? work(input.db) : prisma.$transaction(work);
+
+  const existing = await db.planningSnapshot.findUnique({
     where: {
       purpose_asOfDate_inputHash: {
         purpose: input.purpose,
@@ -543,12 +658,28 @@ export async function buildPlanningSnapshot(
   });
 
   if (existing && (input.reuseIfSameHash ?? true)) {
-    await prisma.$transaction(async (tx) => {
+    if ((input.draftId && existing.id !== input.draftId)
+      || (input.snapshotId && existing.id !== input.snapshotId)) {
+      return fail('CONFLICT', '计划快照身份与当前输入不一致，请刷新预览再确认');
+    }
+    let immutable = false;
+    await withPlanningTransaction(async (tx) => {
+      const confirmed = await tx.planVersion.findFirst({
+        where: { snapshotId: existing.id },
+        select: { id: true },
+      });
+      if (confirmed) {
+        immutable = true;
+        return;
+      }
       const gapCount = await tx.skillGap.count({ where: { snapshotId: existing.id } });
       if (gapCount === 0) await persistGaps(tx, existing.id, split);
       const candidateCount = await tx.taskCandidate.count({ where: { snapshotId: existing.id } });
       if (candidateCount === 0) await persistCandidates(tx, existing.id, calibrated, decisions);
     });
+    if (immutable) {
+      return fail('CONFLICT', '该快照已被正式计划版本引用，不能修改；请生成新的计划预览');
+    }
     return ok({
       snapshotId: existing.id,
       inputHash: hash,
@@ -559,9 +690,20 @@ export async function buildPlanningSnapshot(
     });
   }
 
-  const snapshotId = await prisma.$transaction(async (tx) => {
+  const snapshotId = await withPlanningTransaction(async (tx) => {
+    const requestedId = input.snapshotId ?? input.draftId ?? undefined;
+    if (requestedId) {
+      const requested = await tx.planningSnapshot.findUnique({
+        where: { id: requestedId },
+        select: { inputHash: true },
+      });
+      if (requested && requested.inputHash !== hash) {
+        throw new Error('计划快照身份已被其他输入占用，请刷新预览再确认');
+      }
+    }
     const row = await tx.planningSnapshot.create({
       data: {
+        id: requestedId,
         purpose: input.purpose,
         asOfDate: input.asOfDate,
         inputHash: hash,
@@ -569,10 +711,11 @@ export async function buildPlanningSnapshot(
         // 落库值一律取归一化后的对象（约束⑦：不能「哈希归一值、落库原值」）
         budgetJson: JSON.stringify(canonical.budget ?? null),
         profileJson: JSON.stringify({
+          baselineReportId,
           profiles: [...profiles],
-          gaps: split.gaps,
-          uncertainties: split.uncertainties,
-          unknowns: split.unknowns,
+          gaps: canonical.gaps,
+          uncertainties: canonical.uncertainties,
+          unknowns: canonical.unknowns,
         }),
         workloadJson: JSON.stringify(canonical.execution ?? null),
         candidatesJson: JSON.stringify(canonical.candidates ?? []),
@@ -605,11 +748,12 @@ export async function buildPlanningSnapshot(
 async function calibrateCandidatesFromHistory(
   candidates: readonly TaskCandidateDraft[],
   asOfDate: string,
+  db: PlanningReader,
 ): Promise<TaskCandidateDraft[]> {
   if (candidates.length === 0) return [];
   if (candidates.every((candidate) => candidate.meta.diagnosticProposal)) return [...candidates];
   const from = addDays(asOfDate, -(ESTIMATE_WINDOW_DAYS - 1));
-  const sessions = await prisma.studySession.findMany({
+  const sessions = await db.studySession.findMany({
     where: {
       terminatedReason: 'COMPLETED',
       anomalyFlag: false,
@@ -627,7 +771,7 @@ async function calibrateCandidatesFromHistory(
   });
   const candidateIds = [...new Set(sessions.flatMap((session) => session.task?.candidateId ? [session.task.candidateId] : []))];
   const candidateKeys = candidateIds.length > 0
-    ? await prisma.taskCandidate.findMany({ where: { id: { in: candidateIds } }, select: { id: true, candidateKey: true } })
+    ? await db.taskCandidate.findMany({ where: { id: { in: candidateIds } }, select: { id: true, candidateKey: true } })
     : [];
   const keyByCandidateId = new Map(candidateKeys.map((row) => [row.id, row.candidateKey] as const));
   const byCandidate = new Map<string, number[]>();
@@ -700,6 +844,7 @@ function canonicalCandidateOrder(
 async function buildPrerequisiteContext(
   candidates: readonly TaskCandidateDraft[],
   stageCode: StageCode,
+  db: PlanningReader,
 ): Promise<PrerequisiteContext> {
   const referenced = { materials: new Set<string>(), exercises: new Set<string>(), audio: new Set<string>(), lessons: new Set<string>(), evidences: new Set<string>() };
   for (const candidate of candidates) {
@@ -729,23 +874,23 @@ async function buildPrerequisiteContext(
   if (!anyReferenced) return base;
 
   const [materials, exercises, transcripts, lessons, evidences] = await Promise.all([
-    prisma.learningMaterial.findMany({
+    db.learningMaterial.findMany({
       where: { id: { in: [...referenced.materials] }, status: { in: ['ready', 'partial'] } },
       select: { id: true },
     }),
-    prisma.generatedExercise.findMany({
+    db.generatedExercise.findMany({
       where: { id: { in: [...referenced.exercises] }, reviewStatus: 'approved' },
       select: { id: true },
     }),
-    prisma.transcript.findMany({
+    db.transcript.findMany({
       where: { audioAssetId: { in: [...referenced.audio] }, audioAsset: { deletedAt: null }, status: 'CONFIRMED' },
       select: { audioAssetId: true },
     }),
-    prisma.egiuLesson.findMany({
+    db.egiuLesson.findMany({
       where: { id: { in: [...referenced.lessons] }, currentColor: 'GREEN' },
       select: { id: true },
     }),
-    prisma.evidenceRecord.findMany({
+    db.evidenceRecord.findMany({
       where: { id: { in: [...referenced.evidences] }, archivedAt: null },
       select: { id: true },
     }),

@@ -6,6 +6,7 @@ import { useState, useTransition } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import {
+  confirmDiagnosticBaselineAction,
   confirmDiagnosticPlanAction,
   deleteDiagnosticSessionAction,
   requestReviewAction,
@@ -24,9 +25,13 @@ import { Toast, useToastState } from '@/components/ui/Toast';
 
 export interface DiagnosticReportProps {
   report: DiagnosticReportDto;
+  baseline: {
+    canConfirm: boolean;
+    message: string;
+  };
 }
 
-export function DiagnosticReport({ report }: DiagnosticReportProps) {
+export function DiagnosticReport({ report, baseline }: DiagnosticReportProps) {
   const router = useRouter();
   const { toast, show, dismiss } = useToastState(4500);
   const [pending, startTransition] = useTransition();
@@ -37,9 +42,24 @@ export function DiagnosticReport({ report }: DiagnosticReportProps) {
   const core = report.snapshots.filter((snapshot) =>
     ['LISTENING', 'READING', 'SPEAKING', 'WRITING'].includes(snapshot.skill),
   );
+  const showBaselineConfirmation = report.status === 'FINAL';
+  const showRetest = report.status === 'PROVISIONAL';
   const aux = report.snapshots.filter(
     (snapshot) => !['LISTENING', 'READING', 'SPEAKING', 'WRITING'].includes(snapshot.skill),
   );
+
+  function confirmBaseline() {
+    startTransition(async () => {
+      const result = await confirmDiagnosticBaselineAction({ reportId: report.id });
+      if (!result.ok) {
+        show(result.error, 'error');
+        return;
+      }
+      show('已确认当前有效基线；接下来预览计划草案，正式计划仍需再次确认。');
+      router.push('/first-use');
+      router.refresh();
+    });
+  }
 
   function continueToBuilder() {
     const proposalId = report.proposal?.id;
@@ -98,6 +118,7 @@ export function DiagnosticReport({ report }: DiagnosticReportProps) {
         show(result.error, 'error');
         return;
       }
+      if (result.data.warning) show(result.data.warning, 'error');
       router.push('/diagnostics');
     });
   }
@@ -265,6 +286,30 @@ export function DiagnosticReport({ report }: DiagnosticReportProps) {
           ))}
         </ul>
       </Card>
+
+      <div id="baseline">
+        <Card
+          title="确认当前能力基线"
+          description="确认基线不会激活计划；正式任务仍须在 Planner 预览并再次确认。"
+        >
+          <p className="text-xs text-inkMuted">{baseline.message}</p>
+          <div className="mt-3 flex flex-wrap items-center gap-1.5">
+            {showBaselineConfirmation && (
+              <Button
+                variant="primary"
+                onClick={confirmBaseline}
+                disabled={pending || !baseline.canConfirm}
+              >
+                确认为当前有效基线
+              </Button>
+            )}
+            {showRetest && (
+              <Button variant="secondary" onClick={retest} disabled={pending}>补测后再确认</Button>
+            )}
+            <Link href="/first-use" className={buttonClass('secondary', 'sm')}>返回首次使用向导</Link>
+          </div>
+        </Card>
+      </div>
 
       {report.proposal && (
         <Card

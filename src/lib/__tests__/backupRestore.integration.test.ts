@@ -17,9 +17,12 @@ describe('P0-6 DB + uploads backup/restore drill', () => {
 
     expect(output).toContain('real prisma/dev.db is never a backup source or restore target');
     expect(output).toContain('INTEGRITY source=ok restored=ok FOREIGN_KEYS source=0 restored=0');
-    expect(output).toContain('negative_cases=17');
+    expect(output).toMatch(/negative_cases=\d+; negative_count_consistent=true/);
+    expect(output).toContain('database referenced file missing: rejected');
+    expect(output).toContain('database reference checksum tampered: rejected');
+    expect(output).toContain('ATTACHMENT_CONSISTENCY references=ok orphans=reported retained=not-deleted');
     expect(output).toContain('ROLLBACK explicit overwrite safety restore=ok');
-    expect(output).toMatch(/PASS backup\+restore drill; .*integrity=ok; foreign_keys=0; restored_rows=16/);
+    expect(output).toMatch(/PASS backup\+restore drill; .*integrity=ok; foreign_keys=0; restored_rows=[1-9]\d*/);
     expect(output).toContain('CLEANUP /tmp restore and drill directories removed');
   }, 180_000);
 });

@@ -8,7 +8,7 @@
 import { Card } from '@/components/ui/Card';
 import { EVIDENCE_SKILL_LABEL_ZH } from '@/lib/constants';
 import type { GapSummaryDto } from '@/lib/queries/planner';
-import type { EvidenceDetailDto, EvidenceSkill } from '@/lib/types';
+import type { EvidenceDetailDto } from '@/lib/types';
 import { EvidenceDrawer } from '../shared/EvidenceDrawer';
 import { AuxiliaryAccordion } from './AuxiliaryAccordion';
 import { FreshnessBar } from './FreshnessBar';

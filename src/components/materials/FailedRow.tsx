@@ -47,11 +47,25 @@ export function FailedRow({
     try {
       // 同一 contentHash 的多条失败记录一起删（用户心智里它们是一份东西）
       let deleted = 0;
+      let failed = 0;
+      const warnings: string[] = [];
       for (const materialId of item.materialIds) {
         const result = await deleteMaterialAction({ materialId, confirmText: 'DELETE' });
-        if (result.ok) deleted += 1;
+        if (result.ok) {
+          deleted += 1;
+          if (result.data.warning) warnings.push(result.data.warning);
+        } else {
+          failed += 1;
+        }
       }
-      onToast(deleted > 0 ? `已删除 ${deleted} 条失败记录` : '删除失败，请稍后重试', deleted > 0 ? 'success' : 'error');
+      const warning = warnings[0];
+      if (warning) {
+        onToast(`已删除 ${deleted} 条记录，但${warning}`, 'error');
+      } else if (failed > 0) {
+        onToast(`已删除 ${deleted} 条，${failed} 条删除失败，请稍后重试`, 'error');
+      } else {
+        onToast(`已删除 ${deleted} 条失败记录`, 'success');
+      }
       setConfirmOpen(false);
       onChanged();
     } finally {

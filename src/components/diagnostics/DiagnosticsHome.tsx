@@ -82,6 +82,9 @@ export function DiagnosticsHome({ sessions }: DiagnosticsHomeProps) {
             先建立可追溯的初始能力画像，再决定学习起点。预计 2–3 个时段，共约 40–60 分钟，可暂停续做。
           </p>
         </div>
+        <Link href="/first-use" className={buttonClass('secondary', 'sm')}>
+          返回首次使用向导
+        </Link>
       </div>
 
       <Card title="开始前的说明" dense>

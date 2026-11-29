@@ -8,7 +8,7 @@ import {
 } from '../constants';
 import type { SkillGapDraft } from './skillGap';
 
-export const READINESS_RULE_VERSION = 'v2.7.1-readiness-1';
+export const READINESS_RULE_VERSION: string = 'v2.7.2-readiness-3';
 
 /** 产品测试维度，不是官方 CEFR 等级表；分母由 DiagnosticBlueprint 题目元数据确定。 */
 export const READINESS_STAGE_BLUEPRINTS = {
@@ -23,6 +23,7 @@ export type ReadinessOutcome =
   | 'CONTINUE_CURRENT'
   | 'NEED_TARGETED_PRACTICE'
   | 'NEED_MORE_EVIDENCE'
+  | 'NEEDS_REVIEW'
   | 'USER_APPROVED_TRANSITION';
 
 export type ReadinessDimensionCode =
@@ -32,7 +33,7 @@ export type ReadinessDimensionCode =
   | 'D4_DELAYED_RETENTION'
   | 'D5_TRANSFER_EVIDENCE';
 
-export type ReadinessDimensionStatus = 'PASS' | 'FAIL' | 'INSUFFICIENT' | 'READ_ERROR';
+export type ReadinessDimensionStatus = 'PASS' | 'FAIL' | 'INSUFFICIENT' | 'READ_ERROR' | 'NEEDS_REVIEW';
 
 export interface InvalidEvidenceSample {
   id: string;
@@ -117,6 +118,8 @@ export interface ReadinessInput {
     skill: string;
     sourceRefs: string[];
     observations?: { sourceRef: string; direction: 'MEETS' | 'BELOW' | 'UNKNOWN'; evidenceRefs: string[] }[];
+    /** 同一来源内部出现相反方向；不能当作 UNKNOWN 后自动降级为样本不足。 */
+    conflicts?: string[];
   }[];
   coverageBySkill: Record<string, SkillCoverage>;
   readErrors: ReadinessDimensionCode[];
@@ -156,6 +159,7 @@ const HEADLINES: Record<ReadinessOutcome, string> = {
   CONTINUE_CURRENT: '证据尚未完全满足，建议继续当前阶段',
   NEED_TARGETED_PRACTICE: '延迟保持或迁移证据未达标，建议安排针对性补练',
   NEED_MORE_EVIDENCE: '证据不足或存在读取失败，先补齐证据再评估',
+  NEEDS_REVIEW: '不同证据来源结论冲突，需要人工复核证据与评分口径',
   USER_APPROVED_TRANSITION: '用户已确认进入下一阶段',
 };
 const OUTCOME_LABELS: Record<ReadinessOutcome, string> = {
@@ -163,6 +167,7 @@ const OUTCOME_LABELS: Record<ReadinessOutcome, string> = {
   CONTINUE_CURRENT: 'Continue current stage',
   NEED_TARGETED_PRACTICE: 'Need targeted practice',
   NEED_MORE_EVIDENCE: 'Need more evidence',
+  NEEDS_REVIEW: 'Needs review',
   USER_APPROVED_TRANSITION: 'User-approved transition',
 };
 
@@ -206,11 +211,6 @@ function refs(...groups: string[][]): string[] {
 function pct(value: number | null): string {
   return value === null ? '未知（未测）' : `${Math.round(value * 100)}%`;
 }
-function gapDirection(gap: SkillGapDraft): 'COVERAGE' | 'SEVERITY' | 'UNKNOWN' {
-  if (gap.coverageRatio === null) return 'UNKNOWN';
-  return gap.coverageRatio < READINESS_COVERAGE_MIN ? 'COVERAGE' : 'SEVERITY';
-}
-
 function evaluateCoverage(input: ReadinessInput): ReadinessDimension {
   const missing: string[] = [];
   const insufficient: string[] = [];
@@ -253,14 +253,16 @@ function evaluateConsistency(input: ReadinessInput): ReadinessDimension {
     if (sources.length < READINESS_MIN_SOURCES) insufficient.push(`${skill}（独立来源 ${sources.length}）`);
     const directions = sourceRow?.observations
       ? new Set(sourceRow.observations.map((row) => row.direction))
-      : new Set(input.officialGaps.filter((row) => row.skill === skill).map(gapDirection));
+      : new Set(input.officialGaps.filter((row) => row.skill === skill).map((row) => row.gapDirection));
     if (directions.has('UNKNOWN')) unknown.push(skill);
     else if (directions.size > 1) mixed.push(skill);
   }
   const base = { code: DIMENSION_CODES[1], label: DIMENSION_LABELS[DIMENSION_CODES[1]], evidenceRefs: refs(evidenceRefs), suggestion: '用不同题目、材料或真实任务补测；同一答案的重复 AI 评分只算一个来源。' };
+  const conflicts = OFFICIAL_SKILLS.filter((skill) => (input.distinctSources.find((row) => row.skill === skill)?.conflicts?.length ?? 0) > 0);
+  if (conflicts.length > 0) return { ...base, status: 'NEEDS_REVIEW', detail: `同一来源内部证据结论冲突：${conflicts.join('、')}` };
   if (insufficient.length > 0) return { ...base, status: 'INSUFFICIENT', detail: `独立来源不足 ${READINESS_MIN_SOURCES} 个：${insufficient.join('；')}` };
   if (unknown.length > 0) return { ...base, status: 'INSUFFICIENT', detail: `缺口方向未知：${unknown.join('、')}` };
-  if (mixed.length > 0) return { ...base, status: 'FAIL', detail: `来源间缺口方向不一致：${mixed.join('、')}` };
+  if (mixed.length > 0) return { ...base, status: 'NEEDS_REVIEW', detail: `来源间缺口方向不一致：${mixed.join('、')}` };
   return { ...base, status: 'PASS', detail: `每技能至少 ${READINESS_MIN_SOURCES} 个独立来源，方向无冲突` };
 }
 
@@ -280,27 +282,42 @@ function evaluateIndependence(input: ReadinessInput): ReadinessDimension {
   return { ...base, status: 'PASS', detail: `每技能均有 ≥ ${READINESS_MIN_INDEPENDENT} 条有效 A0 证据` };
 }
 
+function validRetest(row: RetestOutcome): boolean {
+  return row.status === 'DONE' && row.valid && row.independent && row.contextChanged && row.intervalMet
+    && typeof row.score === 'number' && Number.isInteger(row.score) && row.score >= 0 && row.score <= 2;
+}
+
 function evaluateRetention(input: ReadinessInput): ReadinessDimension {
-  const rows = input.retestOutcomes.filter((row) => row.retestType === 'DELAYED' && row.status === 'DONE');
-  const valid = rows.filter((row) => row.valid && row.independent && row.contextChanged && row.intervalMet);
+  const bySkill = OFFICIAL_SKILLS.map((skill) => ({
+    skill,
+    rows: input.retestOutcomes.filter((row) => row.skill === skill && row.retestType === 'DELAYED' && validRetest(row)),
+  }));
+  const valid = bySkill.flatMap((row) => row.rows);
   const evidenceRefs = valid.map((row) => row.evidenceId ?? row.id);
-  const base = { code: DIMENSION_CODES[3], label: DIMENSION_LABELS[DIMENSION_CODES[3]], evidenceRefs: refs(evidenceRefs), suggestion: '到期后用同难度平行材料重测，禁止重做原题或提前结清。' };
-  if (valid.length === 0) return { ...base, status: 'INSUFFICIENT', detail: '没有满足间隔、平行任务且独立完成的延迟复测' };
-  const passed = valid.filter((row) => row.score !== null && row.score >= READINESS_RETEST_MIN_SCORE).length;
-  const ratio = passed / valid.length;
-  if (ratio < READINESS_RETEST_PASS_RATIO) return { ...base, status: 'FAIL', detail: `有效延迟复测达标 ${passed}/${valid.length}（${pct(ratio)}）` };
-  return { ...base, status: 'PASS', detail: `有效延迟复测达标 ${passed}/${valid.length}（${pct(ratio)}）` };
+  const base = { code: DIMENSION_CODES[3], label: DIMENSION_LABELS[DIMENSION_CODES[3]], evidenceRefs: refs(evidenceRefs), suggestion: '每技能到期后用同难度平行材料独立重测，禁止重做原题或提前结清。' };
+  const missing = bySkill.filter((row) => row.rows.length === 0).map((row) => row.skill);
+  if (missing.length > 0) return { ...base, status: 'INSUFFICIENT', detail: `以下技能没有有效延迟复测：${missing.join('、')}` };
+  const low = bySkill.flatMap(({ skill, rows }) => {
+    const passed = rows.filter((row) => row.score! >= READINESS_RETEST_MIN_SCORE).length;
+    return passed / rows.length < READINESS_RETEST_PASS_RATIO ? [`${skill} ${passed}/${rows.length}`] : [];
+  });
+  if (low.length > 0) return { ...base, status: 'FAIL', detail: `有效延迟复测达标率不足：${low.join('、')}` };
+  return { ...base, status: 'PASS', detail: `每技能均有有效延迟复测且达标率 ≥ ${pct(READINESS_RETEST_PASS_RATIO)}` };
 }
 
 function evaluateTransfer(input: ReadinessInput): ReadinessDimension {
-  const rows = input.retestOutcomes.filter((row) => row.retestType === 'APPLIED' || row.retestType === 'TRANSFER');
-  const valid = rows.filter((row) => row.status === 'DONE' && row.valid && row.independent && row.contextChanged && row.intervalMet);
+  const bySkill = OFFICIAL_SKILLS.map((skill) => ({
+    skill,
+    rows: input.retestOutcomes.filter((row) => row.skill === skill && (row.retestType === 'APPLIED' || row.retestType === 'TRANSFER') && validRetest(row)),
+  }));
+  const valid = bySkill.flatMap((row) => row.rows);
   const evidenceRefs = valid.map((row) => row.evidenceId ?? row.id);
-  const base = { code: DIMENSION_CODES[4], label: DIMENSION_LABELS[DIMENSION_CODES[4]], evidenceRefs: refs(evidenceRefs), suggestion: '用新材料、新主题或新任务情境完成应用，并保留来源与评分依据。' };
-  if (valid.length === 0) return { ...base, status: 'INSUFFICIENT', detail: '没有满足新情境、独立完成和到期条件的应用/迁移证据' };
-  const passed = valid.filter((row) => row.score !== null && row.score >= READINESS_RETEST_MIN_SCORE).length;
-  if (passed === 0) return { ...base, status: 'FAIL', detail: `${valid.length} 条有效应用/迁移证据均未达标` };
-  return { ...base, status: 'PASS', detail: `${passed} 条有效应用/迁移证据达标` };
+  const base = { code: DIMENSION_CODES[4], label: DIMENSION_LABELS[DIMENSION_CODES[4]], evidenceRefs: refs(evidenceRefs), suggestion: '每技能用新材料、新主题或新任务情境完成独立应用，并保留来源与评分依据。' };
+  const missing = bySkill.filter((row) => row.rows.length === 0).map((row) => row.skill);
+  if (missing.length > 0) return { ...base, status: 'INSUFFICIENT', detail: `以下技能没有有效应用/迁移证据：${missing.join('、')}` };
+  const low = bySkill.filter(({ rows }) => !rows.some((row) => row.score! >= READINESS_RETEST_MIN_SCORE)).map((row) => row.skill);
+  if (low.length > 0) return { ...base, status: 'FAIL', detail: `以下技能的应用/迁移证据均未达标：${low.join('、')}` };
+  return { ...base, status: 'PASS', detail: '每技能均有达标的有效应用/迁移证据' };
 }
 
 export function computeReadiness(input: ReadinessInput, snapshot: ReadinessSnapshot): ReadinessResult {
@@ -312,7 +329,9 @@ export function computeReadiness(input: ReadinessInput, snapshot: ReadinessSnaps
     ? { ...row, status: 'READ_ERROR' as const, detail: '数据读取失败，已阻断 READY' }
     : row);
   let outcome: ReadinessOutcome;
-  if (input.readErrors.length > 0 || dimensions.some((row) => row.status === 'INSUFFICIENT')) outcome = 'NEED_MORE_EVIDENCE';
+  if (input.readErrors.length > 0) outcome = 'NEED_MORE_EVIDENCE';
+  else if (dimensions.some((row) => row.status === 'NEEDS_REVIEW')) outcome = 'NEEDS_REVIEW';
+  else if (dimensions.some((row) => row.status === 'INSUFFICIENT')) outcome = 'NEED_MORE_EVIDENCE';
   else if (dimensions.some((row) => (row.code === DIMENSION_CODES[3] || row.code === DIMENSION_CODES[4]) && row.status === 'FAIL')) outcome = 'NEED_TARGETED_PRACTICE';
   else if (dimensions.every((row) => row.status === 'PASS')) outcome = 'READY_FOR_REVIEW';
   else outcome = 'CONTINUE_CURRENT';

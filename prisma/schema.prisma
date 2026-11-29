@@ -2372,6 +2372,7 @@ model PlacementReport {
   confidence      String   @default("LOW")
   limitationsJson String?
   supersededById  String?
+  confirmedAt     DateTime?
   createdAt       DateTime @default(now())
 
   session        DiagnosticSession         @relation(fields: [sessionId], references: [id], onDelete: Cascade)
@@ -3540,4 +3541,32 @@ model StageReadinessReview {
 
   @@index([stageId, createdAt])
   @@index([outcome])
+}
+
+// ── v2.7.2 首次使用状态（单行；不存诊断成绩或计划副本）──
+model FirstUseState {
+  id          Int       @id @default(1)
+  status      String    @default("NOT_STARTED")
+  currentStep String    @default("HEALTH")
+  healthJson  String?
+  completedAt DateTime?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+}
+
+// ── v2.7.2 文件删除重试（数据库记录删除后仍可追溯）──
+model FileDeletionRetry {
+  id           String    @id @default(cuid())
+  subjectType  String    @default("MATERIAL")
+  subjectId    String
+  relativePath String
+  status       String    @default("PENDING")
+  attempts     Int       @default(0)
+  lastError    String?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+  resolvedAt   DateTime?
+
+  @@unique([subjectType, subjectId])
+  @@index([status, updatedAt])
 }

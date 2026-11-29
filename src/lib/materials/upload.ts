@@ -21,6 +21,7 @@ import type { MaterialFormat, MaterialStatus } from '@/lib/constants';
 import { MATERIAL_ERROR_MESSAGES_ZH, MATERIAL_LIMITS } from '@/lib/constants';
 import { stringify } from '@/lib/json';
 import { prisma } from '@/lib/prisma';
+import { recordMaterialFileDeletionFailure } from '@/lib/services/fileDeletionRetry';
 import { fail, failValidation, ok } from '@/lib/result';
 import { materialUploadMetaSchema, type MaterialUploadMeta } from '@/lib/schema/material';
 import {
@@ -28,6 +29,7 @@ import {
   sha256Hex,
   writeOriginalMaterialFile,
   deleteMaterialDir,
+  storageErrorCode,
   type StoredMaterialFile,
 } from '@/lib/storage';
 import type { ActionResult } from '@/lib/types';
@@ -99,7 +101,15 @@ async function prepareFromFile(
   file: File,
   meta: MaterialUploadMeta,
 ): Promise<{ ok: true; prepared: PreparedSource } | { ok: false; error: string; field: string }> {
-  const bytes = Buffer.from(await file.arrayBuffer());
+  if (file.size > MATERIAL_LIMITS.maxFileBytes) {
+    return { ok: false, error: MATERIAL_ERROR_MESSAGES_ZH.FILE_TOO_LARGE, field: 'file' };
+  }
+  let bytes: Buffer;
+  try {
+    bytes = Buffer.from(await file.arrayBuffer());
+  } catch {
+    return { ok: false, error: '读取上传文件失败，请重新选择文件', field: 'file' };
+  }
 
   const sizeCheck = checkFileSize(bytes.byteLength);
   if (!sizeCheck.ok) return { ok: false, error: sizeCheck.message, field: 'file' };
@@ -326,8 +336,19 @@ export async function finalizeMaterialUpload(
       });
     });
   } catch {
-    deleteMaterialDir(materialId);
-    return fail('INTERNAL', '材料入库失败，已回滚并清理文件');
+    try {
+      deleteMaterialDir(materialId);
+      return fail('INTERNAL', '材料入库失败，已回滚并清理文件');
+    } catch (cleanupError) {
+      console.error('material_upload_compensation_failed', { materialId, code: storageErrorCode(cleanupError) });
+      try {
+        await recordMaterialFileDeletionFailure(materialId, cleanupError);
+        return fail('INTERNAL', '材料入库失败，已回滚；文件清理失败，已加入重试队列');
+      } catch (queueError) {
+        console.error('material_upload_compensation_queue_failed', { materialId, code: storageErrorCode(queueError) });
+        return fail('INTERNAL', '材料入库失败，已回滚；文件清理与重试记录写入均失败，请检查存储与数据库状态');
+      }
+    }
   }
 
   return ok({

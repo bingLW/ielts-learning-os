@@ -149,6 +149,8 @@ export function PlanBuilderBody({
           purpose="GENERATE"
           initialBudgetOverride={budgetOverrideMinutes}
           proposalId={proposalId}
+          draftId={draft?.draftId}
+          stageActivation={context.stageActivation}
         />
       )}
     </div>

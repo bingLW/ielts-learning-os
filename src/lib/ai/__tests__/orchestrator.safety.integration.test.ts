@@ -178,7 +178,7 @@ describe('v2.7.1 外发同意与预算安全', () => {
   it('外发前统一脱敏路径、邮箱、key 与文件 URL，日志不含敏感原文', async () => {
     await configureExternal(true);
     const sensitive = '联系 a@b.com，key sk-abcdefgh12345678，/Users/bing/secret.docx，https://cdn.example/a.mp3';
-    const fetchMock = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => successResponse());
+    const fetchMock = vi.fn<typeof fetch>(async () => successResponse());
     vi.stubGlobal('fetch', fetchMock);
 
     const result = await completion({ ...META, objective: sensitive });

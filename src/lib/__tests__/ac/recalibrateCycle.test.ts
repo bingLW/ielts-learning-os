@@ -11,6 +11,7 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { createTestDb } from '@/lib/__tests__/helpers/testDb';
+import { createDiagnosticBaselineFixture } from '@/lib/__tests__/helpers/diagnosticBaseline';
 
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn(), revalidateTag: vi.fn() }));
 
@@ -23,6 +24,7 @@ const STAGE_ID = 'stage-cycle';
 const OLD_CYCLE_VERSION_ID = 'pv-old-cycle';
 
 beforeAll(async () => {
+  await createDiagnosticBaselineFixture(prisma, { active: true });
   await prisma.stage.create({
     data: {
       id: STAGE_ID,
@@ -116,6 +118,32 @@ describe('T12 AC-13 周期重新校准', () => {
     if (result.ok) return;
     expect(result.code).toBe('CONFLICT');
     expect(await prisma.planVersion.count({ where: { layer: 'CYCLE' } })).toBe(countBefore);
+  });
+
+  it('无有效诊断基线时周期校准零写入', async () => {
+    const countBefore = await prisma.planVersion.count();
+    const report = await prisma.placementReport.findFirstOrThrow({ where: { status: 'ACTIVE_BASELINE' } });
+    await prisma.placementReport.update({ where: { id: report.id }, data: { status: 'SUPERSEDED' } });
+    try {
+      const result = await recalibrateCycleAction({ asOfDate: AS_OF, reason: '无有效基线时必须拒绝周期校准写入' });
+      expect(result).toMatchObject({ ok: false, code: 'PRECONDITION' });
+      if (!result.ok) expect(result.error).toContain('基线');
+      expect(await prisma.planVersion.count()).toBe(countBefore);
+    } finally {
+      await prisma.placementReport.update({ where: { id: report.id }, data: { status: 'ACTIVE_BASELINE' } });
+    }
+  });
+
+  it('无进行中周期时回滚本次规划快照', async () => {
+    const snapshotsBefore = await prisma.planningSnapshot.count();
+    await prisma.learningCycle.update({ where: { id: 'cycle-1' }, data: { status: 'COMPLETED' } });
+    try {
+      const result = await recalibrateCycleAction({ asOfDate: AS_OF, reason: '无周期时必须回滚快照' });
+      expect(result).toMatchObject({ ok: false, code: 'PRECONDITION' });
+      expect(await prisma.planningSnapshot.count()).toBe(snapshotsBefore);
+    } finally {
+      await prisma.learningCycle.update({ where: { id: 'cycle-1' }, data: { status: 'BUILD' } });
+    }
   });
 
   it('非 CYCLE 版本不能作为校准基线 → VALIDATION', async () => {

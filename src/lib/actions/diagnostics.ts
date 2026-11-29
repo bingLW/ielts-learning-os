@@ -15,6 +15,8 @@ import {
   startDiagnosticSchema,
   submitAttemptSchema,
 } from '@/lib/schema/diagnostics';
+import { confirmDiagnosticBaseline } from '@/lib/services/diagnosticGate';
+import { getFirstUseState } from '@/lib/services/firstUse';
 import {
   createDiagnosticSession,
   createRetestSession,
@@ -37,6 +39,10 @@ export async function startDiagnosticAction(raw: unknown): Promise<ActionResult<
   const data = parsed.data;
 
   try {
+    const firstUse = await getFirstUseState(prisma);
+    if (firstUse.status !== 'COMPLETED') {
+      return fail('PRECONDITION', '首次使用前置步骤尚未完成，请先前往 /first-use');
+    }
     const { sessionId } = await createDiagnosticSession(prisma, {
       includeEmlr: data.includeEmlr,
       goals: data.goals,
@@ -67,7 +73,10 @@ export async function submitAttemptAction(
 
   const result = await submitDiagnosticAttempt(prisma, parsed.data);
   if (!result.ok) {
-    const code = result.code === 'NOT_FOUND' ? 'NOT_FOUND' : result.code === 'INTERNAL' ? 'INTERNAL' : 'VALIDATION';
+    const code = result.code === 'NOT_FOUND' ? 'NOT_FOUND'
+      : result.code === 'INTERNAL' ? 'INTERNAL'
+        : result.code === 'PRECONDITION' ? 'PRECONDITION'
+          : 'VALIDATION';
     return fail(code, result.message);
   }
   revalidatePath(`/diagnostics/${parsed.data.sessionId}`);
@@ -114,6 +123,19 @@ export async function confirmDiagnosticPlanAction(raw: unknown): Promise<ActionR
   return ok({ proposalId: parsed.data.proposalId, status: 'DRAFT' });
 }
 
+export async function confirmDiagnosticBaselineAction(
+  raw: unknown,
+): Promise<ActionResult<{ reportId: string; confirmedAt: string }>> {
+  const parsed = reportIdSchema.safeParse(raw);
+  if (!parsed.success) return failValidation(parsed.error);
+  const result = await confirmDiagnosticBaseline(prisma, parsed.data.reportId);
+  if (!result.ok) return fail(result.code, result.error);
+  revalidatePath('/diagnostics');
+  revalidatePath(`/diagnostics/report/${result.data.reportId}`);
+  revalidatePath('/first-use');
+  return result;
+}
+
 export async function requestReviewAction(raw: unknown): Promise<ActionResult<{ requested: true }>> {
   const parsed = reviewSchema.safeParse(raw);
   if (!parsed.success) return failValidation(parsed.error);
@@ -136,11 +158,11 @@ export async function retestAction(
 
 export async function deleteDiagnosticSessionAction(
   raw: unknown,
-): Promise<ActionResult<{ deleted: true }>> {
+): Promise<ActionResult<{ deleted: true; warning?: string }>> {
   const parsed = sessionIdSchema.safeParse(raw);
   if (!parsed.success) return failValidation(parsed.error);
   const result = await deleteDiagnosticSession(prisma, parsed.data.sessionId);
-  if (!result.ok) return fail('NOT_FOUND', result.message);
+  if (!result.ok) return fail(result.code === 'NOT_FOUND' ? 'NOT_FOUND' : 'INTERNAL', result.message);
   refresh();
-  return ok({ deleted: true });
+  return ok({ deleted: true, ...(result.warning ? { warning: result.warning } : {}) });
 }

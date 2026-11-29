@@ -1,6 +1,7 @@
 # 依赖与构建产物
 node_modules/
 .next/
+.next-e2e-v272/
 tsconfig.tsbuildinfo
 next-env.d.ts
 
@@ -9,6 +10,7 @@ next-env.d.ts
 .env.*
 !.env.example
 prisma/dev.db
+prisma/.ielts-v272-install-*.db
 *.db-journal
 *.db-shm
 *.db-wal
@@ -23,6 +25,10 @@ storage/
 .DS_Store
 .workbuddy/
 *.log
+
+# Playwright 浏览器 E2E 证据（trace/screenshot/video/log/JSON）
+test-results/
+playwright-report/
 
 # SQLite 定期备份产物（默认在项目内；建议用 IELTS_BACKUP_DIR 指到外部物理位置）
 backups/

@@ -8,7 +8,6 @@ import {
   rmSync, symlinkSync, writeFileSync,
 } from 'node:fs';
 import { createRequire } from 'node:module';
-import { tmpdir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -21,13 +20,19 @@ const source = join(root, 'source');
 const sourceDb = join(source, 'prisma/dev.db');
 const uploads = join(source, 'storage/uploads');
 const backupDir = join(root, 'backups');
-const helper = join(project, 'scripts/backup-bundle.mjs');
 const backupScript = join(project, 'scripts/backup.sh');
 const restoreScript = join(project, 'scripts/restore.sh');
-const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 const BLOCK = 512;
 let negativeCount = 0;
+const negativeLabels = new Set();
+
+function recordNegative(label) {
+  assert.equal(negativeLabels.has(label), false, `负向用例标签重复：${label}`);
+  negativeLabels.add(label);
+  negativeCount += 1;
+  console.log(`NEGATIVE ${label}: rejected`);
+}
 
 function sha(bytes) { return createHash('sha256').update(bytes).digest('hex'); }
 function sq(db, sql, json = false) {
@@ -51,8 +56,7 @@ function run(command, args, options = {}) {
 }
 function expectReject(label, bundle, pattern, env = {}) {
   run('/bin/bash', [restoreScript, bundle], { expectFailure: true, label, pattern, env });
-  negativeCount += 1;
-  console.log(`NEGATIVE ${label}: rejected`);
+  recordNegative(label);
 }
 function sourceFingerprint() {
   const files = [];
@@ -203,12 +207,14 @@ try {
   writeFileSync(join(uploads, 'empty.bin'), Buffer.alloc(0), { mode: 0o600 });
   sq(sourceDb, `INSERT INTO "EvidenceAttachment"("id","fileUri","evidenceType","linkedEntity","linkedId","sizeBytes","checksum") VALUES('evidence-1','storage/uploads/audio/sample.wav','RECORDING','STUDY_RECORD','record-1',${audio.length},'${sha(audio)}');`);
   sq(sourceDb, `INSERT INTO "AudioAsset"("id","title","source","filePath","fileName","mimeType","sizeBytes","sha256") VALUES('audio-1','Drill audio','UPLOAD','audio/sample.wav','sample.wav','audio/wav',${audio.length},'${sha(audio)}');`);
+  sq(sourceDb, `INSERT INTO "RecordingAsset"("id","filePath","mimeType","sizeBytes","sha256") VALUES('recording-1','audio/sample.wav','audio/wav',${audio.length},'${sha(audio)}');`);
+  sq(sourceDb, `INSERT INTO "LearningOutput"("id","outputType","uri") VALUES('output-1','RECORDING','storage/uploads/audio/sample.wav');`);
   assert.equal(sq(sourceDb, 'PRAGMA integrity_check;'), 'ok');
   assert.equal(sq(sourceDb, 'PRAGMA foreign_key_check;'), '');
 
   const before = JSON.stringify(sourceFingerprint());
   const backup = run('/bin/bash', [backupScript], {
-    env: { IELTS_DB_PATH: sourceDb, IELTS_UPLOADS_DIR: uploads, IELTS_BACKUP_DIR: backupDir },
+    env: { IELTS_DB_PATH: sourceDb, IELTS_STORAGE_ROOT: join(source, 'storage'), IELTS_BACKUP_DIR: backupDir },
   });
   process.stdout.write(backup.stdout);
   const bundle = join(backupDir, readdirSync(backupDir).find((name) => name.endsWith('.tar')));
@@ -227,6 +233,19 @@ try {
   for (const row of manifest.appMigrations) assert.equal(row.checksum, migrationChecksums.get(row.version), `${row.version} 必须使用迁移脚本真实 checksum`);
   assert.deepEqual(manifest.uploads, { path: 'storage/uploads', empty: false, fileCount: 3 });
   assert.equal(manifest.files['storage/uploads/audio/sample.wav'].sha256, sha(audio));
+  assert.match(backup.stdout, /CHECKED attachments references=4 referenced_files=1 orphans=2/);
+  assert.match(backup.stdout, /ORPHAN storage\/uploads\/empty\.bin size=0/);
+  assert.match(backup.stdout, /ORPHAN storage\/uploads\/notes\/nested\/note\.txt size=16/);
+  assert.deepEqual(manifest.attachmentConsistency, {
+    referenceCount: 4,
+    referencedFiles: ['audio/sample.wav'],
+    orphanCount: 2,
+    orphanFiles: [
+      { path: 'empty.bin', size: 0 },
+      { path: 'notes/nested/note.txt', size: 16 },
+    ],
+  });
+  console.log('ATTACHMENT_CONSISTENCY references=ok orphans=reported retained=not-deleted');
   console.log(`CHECKSUM bundle=${archiveHash}`);
   console.log(`CHECKSUM migrations=${migrationChecksums.size} source=scripts`);
   console.log(`CHECKSUM db=${manifest.files['prisma/dev.db'].sha256}`);
@@ -242,6 +261,8 @@ try {
   assert.deepEqual(readFileSync(join(target, 'storage/uploads/audio/sample.wav')), audio);
   assert.equal(readFileSync(join(target, 'storage/uploads/notes/nested/note.txt'), 'utf8'), 'isolated upload\n');
   assert.equal(readFileSync(join(target, 'storage/uploads/empty.bin')).length, 0);
+  assert.match(restored.stdout, /VERIFIED attachments references=4 referenced_files=1 orphans=2/);
+  assert.match(restored.stdout, /ORPHAN storage\/uploads\/notes\/nested\/note\.txt size=16/);
   const actualRows = Object.fromEntries(sq(restoredDb, "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name;", true)
     .map(({ name }) => [name, Number(sq(restoredDb, `SELECT count(*) FROM "${name.replaceAll('"', '""')}";`))]));
   assert.deepEqual(actualRows, manifest.database.rowCounts, '恢复后所有表行数必须与 manifest 一致');
@@ -264,6 +285,26 @@ try {
   expectReject('missing manifest', rewrite(bundle, join(negativeDir, 'no-manifest.tar'), (items) => items.filter((item) => item.name !== 'manifest.json')), /缺少 manifest/);
   expectReject('missing checksum list', rewrite(bundle, join(negativeDir, 'no-checksums.tar'), (items) => items.filter((item) => item.name !== 'checksums.sha256')), /缺少 checksums/);
   expectReject('missing payload file', rewrite(bundle, join(negativeDir, 'no-payload.tar'), (items) => items.filter((item) => item.name !== 'storage/uploads/empty.bin')), /完全一致/);
+  const missingReference = rewrite(bundle, join(negativeDir, 'missing-db-reference.tar'), (items) => {
+    const removed = items.filter((item) => item.name !== 'storage/uploads/audio/sample.wav');
+    const manifestEntry = removed.find((item) => item.name === 'manifest.json');
+    const changed = JSON.parse(decoder.decode(manifestEntry.data));
+    delete changed.files['storage/uploads/audio/sample.wav'];
+    delete changed.attachmentConsistency;
+    changed.uploads.fileCount -= 1;
+    changed.uploads.empty = changed.uploads.fileCount === 0;
+    changed.fileCount = Object.keys(changed.files).length;
+    changed.totalBytes = Object.values(changed.files).reduce((sum, info) => sum + info.size, 0);
+    manifestEntry.data = Buffer.from(`${JSON.stringify(changed, null, 2)}\n`);
+    return removed;
+  });
+  expectReject('database referenced file missing', missingReference, /业务附件引用文件不存在/);
+  const tamperedReferenceHash = '1'.repeat(64);
+  assert.notEqual(tamperedReferenceHash, sha(audio), '负向业务 checksum 必须不同于文件真实值');
+  const badReferenceHash = replaceDatabase(bundle, join(negativeDir, 'bad-reference-hash.tar'), (db) => {
+    sq(db, `UPDATE "AudioAsset" SET "sha256"='${tamperedReferenceHash}' WHERE "id"='audio-1';`);
+  });
+  expectReject('database reference checksum tampered', badReferenceHash, /业务附件引用 sha256 不符/);
   for (const [label, name, type, linkname, pattern] of [
     ['absolute tar path', '/tmp/ielts-escape.txt', '0', '', /拒绝绝对路径/],
     ['parent traversal tar path', '../ielts-escape.txt', '0', '', /拒绝路径穿越/],
@@ -299,8 +340,23 @@ try {
   });
   rmSync(symlinkPath);
   assert.equal(readdirSync(backupDir).filter((name) => name.endsWith('.tar')).length, bundleCount, '失败备份不得发布 bundle');
-  negativeCount += 1;
-  console.log('NEGATIVE backup source symlink: rejected');
+  recordNegative('backup source symlink');
+
+  const missingReferenceSource = join(root, 'missing-reference-source');
+  const missingReferenceDb = join(missingReferenceSource, 'prisma/dev.db');
+  const missingReferenceUploads = join(missingReferenceSource, 'storage/uploads');
+  const missingReferenceBackups = join(root, 'missing-reference-backups');
+  mkdirSync(join(missingReferenceSource, 'prisma'), { recursive: true });
+  mkdirSync(missingReferenceUploads, { recursive: true });
+  mkdirSync(missingReferenceBackups, { recursive: true });
+  copyFileSync(sourceDb, missingReferenceDb);
+  sq(missingReferenceDb, "UPDATE \"AudioAsset\" SET \"filePath\"='audio/missing.wav' WHERE \"id\"='audio-1';");
+  run('/bin/bash', [backupScript], {
+    expectFailure: true, label: 'backup database referenced file missing', pattern: /业务附件引用文件不存在/,
+    env: { IELTS_DB_PATH: missingReferenceDb, IELTS_UPLOADS_DIR: missingReferenceUploads, IELTS_BACKUP_DIR: missingReferenceBackups },
+  });
+  assert.deepEqual(readdirSync(missingReferenceBackups), [], '引用文件缺失时不得发布任何备份产物');
+  recordNegative('backup database referenced file missing');
 
   const uploadsGuardSource = join(root, 'uploads-guard-source');
   const uploadsGuardDb = join(uploadsGuardSource, 'prisma/dev.db');
@@ -310,12 +366,13 @@ try {
   mkdirSync(join(uploadsGuardSource, 'storage'), { recursive: true });
   mkdirSync(uploadsGuardBackups, { recursive: true });
   copyFileSync(sourceDb, uploadsGuardDb);
+  sq(uploadsGuardDb, 'DELETE FROM "EvidenceAttachment"; DELETE FROM "AudioAsset"; DELETE FROM "RecordingAsset"; DELETE FROM "LearningOutput";');
   const uploadsGuardEnv = { IELTS_DB_PATH: uploadsGuardDb, IELTS_UPLOADS_DIR: uploadsGuardPath, IELTS_BACKUP_DIR: uploadsGuardBackups };
   run('/bin/bash', [backupScript], {
     expectFailure: true, label: 'backup missing uploads', pattern: /目录不存在：.*storage\/uploads/, env: uploadsGuardEnv,
   });
   assert.deepEqual(readdirSync(uploadsGuardBackups), [], 'uploads 缺失时不得发布任何备份产物');
-  console.log('NEGATIVE backup missing uploads: rejected');
+  recordNegative('backup missing uploads');
 
   mkdirSync(uploadsGuardPath, { mode: 0o700 });
   const emptyBackup = run('/bin/bash', [backupScript], { env: uploadsGuardEnv });
@@ -346,8 +403,9 @@ try {
   run('/bin/bash', [restoreScript, bundle, '--target', overwriteTarget, '--overwrite'], { input: 'n\n', expectFailure: true, label: 'overwrite confirmation no', pattern: /目标未改动/ });
   run('/bin/bash', [restoreScript, bundle, '--target', overwriteTarget, '--overwrite'], { input: 'y\nwrong\n', expectFailure: true, label: 'overwrite confirmation wrong', pattern: /目标未改动/ });
   assert.equal(JSON.stringify([sha(readFileSync(oldDb)), sha(readFileSync(join(overwriteTarget, 'storage/uploads/old.txt')))]), oldFingerprint, '拒绝覆盖时旧数据必须逐字节不变');
-  negativeCount += 3;
-  console.log('NEGATIVE overwrite guards: rejected without changes (3 cases)');
+  recordNegative('nonempty target without overwrite');
+  recordNegative('overwrite confirmation no');
+  recordNegative('overwrite confirmation wrong');
   const overwritten = run('/bin/bash', [restoreScript, bundle, '--target', overwriteTarget, '--overwrite'], { input: 'y\nRESTORE\n' });
   process.stdout.write(overwritten.stdout);
   const safety = overwritten.stdout.match(/^SAFETY=(.+)$/m)?.[1];
@@ -364,7 +422,8 @@ try {
   console.log('ROLLBACK explicit overwrite safety restore=ok');
 
   assert.equal(JSON.stringify(sourceFingerprint()), before, '整个演练不得修改隔离源库');
-  console.log(`PASS backup+restore drill; negative_cases=${negativeCount}; bundle_sha256=${archiveHash}; integrity=ok; foreign_keys=0; restored_rows=${Object.values(actualRows).reduce((a, b) => a + b, 0)}; uploads_missing=rejected; uploads_empty=restored; backup_source_guards=2`);
+  assert.equal(negativeCount, negativeLabels.size, 'negativeCount 必须与真实负向用例逐条累计一致');
+  console.log(`PASS backup+restore drill; negative_cases=${negativeCount}; negative_count_consistent=true; bundle_sha256=${archiveHash}; integrity=ok; foreign_keys=0; restored_rows=${Object.values(actualRows).reduce((a, b) => a + b, 0)}; uploads_missing=rejected; uploads_empty=restored; backup_source_guards=2; attachment_references=ok; orphans=reported`);
   if (!keep) {
     rmSync(target, { recursive: true, force: true });
     rmSync(root, { recursive: true, force: true });

@@ -6,14 +6,19 @@
  * 同属 AC-15。
  */
 
-import { afterAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { createTestDb } from '@/lib/__tests__/helpers/testDb';
+import { createDiagnosticBaselineFixture } from '@/lib/__tests__/helpers/diagnosticBaseline';
 
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn(), revalidateTag: vi.fn() }));
 
 const { prisma, cleanup } = await createTestDb();
 const { restorePlanVersionAction } = await import('../planner');
+
+beforeAll(async () => {
+  await createDiagnosticBaselineFixture(prisma, { active: true });
+});
 
 afterAll(() => cleanup());
 
@@ -62,6 +67,32 @@ describe('T13 ⑬ restorePlanVersionAction：恢复生成新版本，不改历�
     expect(newRow.beforeSnapshot).toBe(oldRow.afterSnapshot);
     expect(newRow.afterSnapshot).toBe(oldRow.afterSnapshot);
     expect(newRow.snapshotId).toBe('snap-src');
+  });
+
+  it('重复恢复同一版本幂等，不新增版本', async () => {
+    await prisma.planVersion.deleteMany({});
+    await seedVersion();
+    const first = await restorePlanVersionAction({ versionId: 'ver-src-1' });
+    const second = await restorePlanVersionAction({ versionId: 'ver-src-1' });
+    expect(first.ok).toBe(true);
+    expect(second.ok).toBe(true);
+    if (first.ok && second.ok) expect(second.data.version).toBe(first.data.version);
+    expect(await prisma.planVersion.count()).toBe(2);
+  });
+
+  it('无有效诊断基线时恢复零写入', async () => {
+    await prisma.planVersion.deleteMany({});
+    await seedVersion();
+    const report = await prisma.placementReport.findFirstOrThrow({ where: { status: 'ACTIVE_BASELINE' } });
+    await prisma.placementReport.update({ where: { id: report.id }, data: { status: 'SUPERSEDED' } });
+    try {
+      const result = await restorePlanVersionAction({ versionId: 'ver-src-1' });
+      expect(result).toMatchObject({ ok: false, code: 'PRECONDITION' });
+      if (!result.ok) expect(result.error).toContain('基线');
+      expect(await prisma.planVersion.count()).toBe(1);
+    } finally {
+      await prisma.placementReport.update({ where: { id: report.id }, data: { status: 'ACTIVE_BASELINE' } });
+    }
   });
 
   it('MONTH 版本 → PRECONDITION，零写入', async () => {

@@ -19,7 +19,8 @@ export async function POST(request: Request): Promise<NextResponse> {
     const formData = await readBoundedAudioFormData(request, AUDIO_MAX_UPLOAD_BYTES + AUDIO_MULTIPART_OVERHEAD_BYTES);
     const result = await uploadAudioAction(formData);
     if (!result.ok) {
-      return NextResponse.json({ ok: false, error: result.error }, { status: 400 });
+      const status = result.code === 'INTERNAL' ? 500 : 400;
+      return NextResponse.json({ ok: false, error: result.error }, { status });
     }
     return NextResponse.json(result, { status: 200 });
   } catch (error) {

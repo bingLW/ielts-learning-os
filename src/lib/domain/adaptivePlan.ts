@@ -427,9 +427,9 @@ export function generateAdaptivePlan(input: AdaptivePlanInput): AdaptivePlanResu
   // S0 准备阶段：沿用 v2.0 语义，只排基线诊断任务。
   // 基线诊断不可拆分 —— 做半截的诊断填不了验收清单初值，预算不足就整项顺延。
   if (input.stageCode === 'S0_PREP') {
-    for (const module of S0_MODULES) {
-      if (skip.has(module)) continue;
-      const meta = MODULE_META[module];
+    for (const moduleId of S0_MODULES) {
+      if (skip.has(moduleId)) continue;
+      const meta = MODULE_META[moduleId];
       const want = meta.defaultMinutes;
       if (remaining < want) {
         backlog.push({
@@ -441,11 +441,11 @@ export function generateAdaptivePlan(input: AdaptivePlanInput): AdaptivePlanResu
         continue;
       }
       push({
-        module,
+        module: moduleId,
         skill: meta.skill,
         minutes: want,
-        track: MODULE_TRACK[module],
-        primarySkill: MODULE_TO_PRIMARY[module],
+        track: MODULE_TRACK[moduleId],
+        primarySkill: MODULE_TO_PRIMARY[moduleId],
         priority: 'P1',
         sourceKind: 'CORE',
         splittable: false,

@@ -14,6 +14,43 @@ import type { AiPromptKind } from '@/lib/ai/types';
 
 export type DiagnosticEvaluatorKind = 'diag_speaking' | 'diag_writing';
 
+function normalizeEvidence(value: string): string {
+  return value.toLowerCase().replace(/[.,!?;:'"“”‘’]/g, '').replace(/\s+/g, ' ').trim();
+}
+
+export function validateDiagnosticEvaluation(
+  evaluation: DiagnosticEvaluation,
+  learnerAnswer: string,
+): { ok: true } | { ok: false; message: string } {
+  const levels = ['Pre-A1', 'A1', 'A2', 'B1', 'B2', 'C1'];
+  const low = levels.indexOf(evaluation.level_range[0]);
+  const high = levels.indexOf(evaluation.level_range[1]);
+  const estimate = levels.indexOf(evaluation.estimated_level);
+  if (estimate < low || estimate > high) {
+    return { ok: false, message: 'AI 评估等级不在声明的估计范围内' };
+  }
+  if (evaluation.confidence === 'LOW' && !evaluation.needs_follow_up) {
+    return { ok: false, message: '低置信度评估必须标记为需要补测' };
+  }
+  const normalizedAnswer = normalizeEvidence(learnerAnswer);
+  const average = evaluation.dimensions.reduce((sum, dimension) => sum + dimension.score, 0) / evaluation.dimensions.length;
+  const scoreCeiling = average < 0.5 ? 'Pre-A1' : average < 1 ? 'A1' : average < 1.5 ? 'A2' : average < 2 ? 'B1' : 'B2';
+  if (levels.indexOf(evaluation.estimated_level) > levels.indexOf(scoreCeiling)) {
+    return { ok: false, message: 'AI 评估等级高于 Rubric 维度得分所能支持的范围' };
+  }
+  const unsupported = evaluation.dimensions.find((dimension) => {
+    const quote = normalizeEvidence(dimension.evidence);
+    return quote.length > 0 && !normalizedAnswer.includes(quote);
+  });
+  if (unsupported) {
+    return { ok: false, message: `AI 评估引用了原始作答中不存在的证据：${unsupported.criterion}` };
+  }
+  if (evaluation.confidence !== 'LOW' && evaluation.dimensions.every((dimension) => !dimension.evidence.trim())) {
+    return { ok: false, message: '中高置信度评估必须引用具体原始证据' };
+  }
+  return { ok: true };
+}
+
 export interface EvaluateInput {
   prisma: PrismaClient;
   kind: DiagnosticEvaluatorKind;
@@ -81,10 +118,15 @@ export async function evaluateOpenResponse(input: EvaluateInput): Promise<Evalua
   if (!outcome.ok) {
     return { ok: false, code: outcome.code === 'BLOCKED' ? 'PROVIDER_ERROR' : outcome.code, message: outcome.message };
   }
+  const evaluation = outcome.structured as DiagnosticEvaluation;
+  const validation = validateDiagnosticEvaluation(evaluation, input.learnerAnswer);
+  if (!validation.ok) {
+    return { ok: false, code: 'INVALID_OUTPUT', message: validation.message };
+  }
 
   return {
     ok: true,
-    data: outcome.structured as DiagnosticEvaluation,
+    data: evaluation,
     providerMode: 'external',
     latencyMs: outcome.latencyMs,
     callLogId: outcome.logId,

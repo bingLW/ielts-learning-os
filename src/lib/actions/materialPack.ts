@@ -16,7 +16,11 @@
 
 import { revalidatePath } from 'next/cache';
 import { mapCandidateSourceToPlanTask, taskAxesOf } from '@/lib/domain/planWriteMap';
-import { appendTaskBatchInTransaction, BudgetGateError } from '@/lib/services/planWrite';
+import {
+  appendTaskBatchInTransaction,
+  BudgetGateError,
+  DiagnosticGateError,
+} from '@/lib/services/planWrite';
 import type { BudgetDay, ProposalSeed } from '@/lib/domain/taskProposal';
 import {
   splitProposalAcrossDays,
@@ -591,7 +595,9 @@ export async function confirmTaskProposalAction(
       const code = error.code === 'NO_STAGE' ? 'PRECONDITION' : error.code;
       return fail(code, error.message);
     }
-    if (error instanceof BudgetGateError) return fail('PRECONDITION', error.message);
+    if (error instanceof BudgetGateError || error instanceof DiagnosticGateError) {
+      return fail('PRECONDITION', error.message);
+    }
     if (
       typeof error === 'object' && error !== null && 'code' in error
       && ['P2002', 'P2028'].includes((error as { code?: unknown }).code as string)

@@ -1,6 +1,7 @@
 /** v2.4.1 诊断只读查询（DTO 必须可序列化，不向前端泄露未作答题的答案）。 */
 
 import { prisma } from '@/lib/prisma';
+import type { Prisma } from '@prisma/client';
 import type { DiagnosticSkill } from '@/lib/diagnostic/constants';
 import { DIAGNOSTIC_SKILL_LABEL_ZH } from '@/lib/diagnostic/constants';
 
@@ -65,6 +66,9 @@ export interface DiagnosticSessionDto {
   progress: { answered: number; plannedRemaining: number; totalSeen: number };
   reportId: string | null;
   includeEmlr: boolean;
+  sourceReportId: string | null;
+  targetSkills: string[];
+  targetSubskills: string[];
   currentItem: DiagnosticItemDto | null;
   attempts: DiagnosticAttemptDto[];
   routing: Array<{ itemId: string; rationale: string }>;
@@ -103,6 +107,44 @@ function toItemDto(item: {
       item.taskType === 'OPEN_TASK'
         ? '保留第一版作答；系统不以你提交后的修改作为基线。'
         : '不查词典；客观题按题库答案判分。',
+  };
+}
+
+type DiagnosticAttemptRow = Prisma.DiagnosticAttemptGetPayload<{
+  include: { item: true; assessment: true; assets: { select: { id: true } } };
+}>;
+
+function toAttemptDto(attempt: DiagnosticAttemptRow): DiagnosticAttemptDto {
+  return {
+    id: attempt.id,
+    itemId: attempt.itemId,
+    itemCode: attempt.item.itemCode,
+    skill: attempt.item.skill as DiagnosticSkill,
+    skillLabel: DIAGNOSTIC_SKILL_LABEL_ZH[attempt.item.skill as DiagnosticSkill] ?? attempt.item.skill,
+    subskill: attempt.item.subskill,
+    status: attempt.status,
+    score: attempt.score,
+    responseText: attempt.responseText,
+    timeSpentSec: attempt.timeSpentSec,
+    hasAudio: attempt.assets.length > 0,
+    dimensions: parseJson<Array<{ criterion: string; score: number; evidence: string; comment?: string }>>(
+      attempt.assessment?.dimensionJson,
+      [],
+    ),
+    estimatedLevel: attempt.assessment?.estimatedLevel ?? null,
+    levelRange: parseJson<[string, string] | null>(attempt.assessment?.levelRangeJson, null),
+    confidence: attempt.assessment?.confidence ?? attempt.confidence,
+    limitations: parseJson<string[]>(attempt.assessment?.limitationsJson, []),
+    needsFollowUp: attempt.assessment?.needsFollowUp ?? false,
+    aiAudit: attempt.assessment?.assessorType === 'AI'
+      ? {
+          callLogId: attempt.assessment.aiCallLogId,
+          modelId: attempt.assessment.aiModelId,
+          promptVersionId: attempt.assessment.aiPromptVersionId,
+          rubricVersion: attempt.assessment.rubricVersion,
+        }
+      : null,
+    submittedAt: attempt.submittedAt.toISOString(),
   };
 }
 
@@ -150,7 +192,14 @@ export async function getDiagnosticSessionDetail(
   });
   if (!session) return null;
 
-  const plan = parseJson<{ includeEmlr?: boolean; queue?: string[]; routing?: Array<{ itemId: string; rationale: string }> }>(
+  const plan = parseJson<{
+    includeEmlr?: boolean;
+    queue?: string[];
+    routing?: Array<{ itemId: string; rationale: string }>;
+    sourceReportId?: string | null;
+    targetSkills?: string[];
+    targetSubskills?: string[];
+  }>(
     session.planJson,
     {},
   );
@@ -164,38 +213,7 @@ export async function getDiagnosticSessionDetail(
     if (item) currentItem = toItemDto(item);
   }
 
-  const attempts: DiagnosticAttemptDto[] = session.attempts.map((attempt) => ({
-    id: attempt.id,
-    itemId: attempt.itemId,
-    itemCode: attempt.item.itemCode,
-    skill: attempt.item.skill as DiagnosticSkill,
-    skillLabel:
-      DIAGNOSTIC_SKILL_LABEL_ZH[attempt.item.skill as DiagnosticSkill] ?? attempt.item.skill,
-    subskill: attempt.item.subskill,
-    status: attempt.status,
-    score: attempt.score,
-    responseText: attempt.responseText,
-    timeSpentSec: attempt.timeSpentSec,
-    hasAudio: attempt.assets.length > 0,
-    dimensions: parseJson<Array<{ criterion: string; score: number; evidence: string; comment?: string }>>(
-      attempt.assessment?.dimensionJson,
-      [],
-    ),
-    estimatedLevel: attempt.assessment?.estimatedLevel ?? null,
-    levelRange: parseJson<[string, string] | null>(attempt.assessment?.levelRangeJson, null),
-    confidence: attempt.assessment?.confidence ?? attempt.confidence,
-    limitations: parseJson<string[]>(attempt.assessment?.limitationsJson, []),
-    needsFollowUp: attempt.assessment?.needsFollowUp ?? false,
-    aiAudit: attempt.assessment?.assessorType === 'AI'
-      ? {
-          callLogId: attempt.assessment.aiCallLogId,
-          modelId: attempt.assessment.aiModelId,
-          promptVersionId: attempt.assessment.aiPromptVersionId,
-          rubricVersion: attempt.assessment.rubricVersion,
-        }
-      : null,
-    submittedAt: attempt.submittedAt.toISOString(),
-  }));
+  const attempts: DiagnosticAttemptDto[] = session.attempts.map(toAttemptDto);
 
   return {
     id: session.id,
@@ -209,6 +227,9 @@ export async function getDiagnosticSessionDetail(
     },
     reportId: session.report?.id ?? null,
     includeEmlr: Boolean(plan.includeEmlr),
+    sourceReportId: typeof plan.sourceReportId === 'string' ? plan.sourceReportId : null,
+    targetSkills: Array.isArray(plan.targetSkills) ? plan.targetSkills : [],
+    targetSubskills: Array.isArray(plan.targetSubskills) ? plan.targetSubskills : [],
     currentItem,
     attempts,
     routing: plan.routing ?? [],
@@ -218,6 +239,7 @@ export async function getDiagnosticSessionDetail(
 export interface DiagnosticReportDto {
   id: string;
   sessionId: string;
+  sourceReportId: string | null;
   status: string;
   confidence: string;
   summary: string;
@@ -253,6 +275,31 @@ export interface DiagnosticReportDto {
   reviews: Array<{ id: string; status: string; reason: string; createdAt: string }>;
 }
 
+async function loadReportAttempts(
+  session: { id: string; planJson: string | null; attempts: DiagnosticAttemptRow[] },
+  visited = new Set<string>(),
+): Promise<DiagnosticAttemptRow[]> {
+  if (visited.has(session.id)) return session.attempts;
+  visited.add(session.id);
+  const plan = parseJson<{ sourceReportId?: string | null }>(session.planJson, {});
+  if (typeof plan.sourceReportId !== 'string') return session.attempts;
+  const source = await prisma.placementReport.findUnique({
+    where: { id: plan.sourceReportId },
+    include: {
+      session: {
+        include: {
+          attempts: {
+            include: { item: true, assessment: true, assets: { select: { id: true } } },
+            orderBy: { submittedAt: 'asc' },
+          },
+        },
+      },
+    },
+  });
+  if (!source) return session.attempts;
+  return [...await loadReportAttempts(source.session, visited), ...session.attempts];
+}
+
 export async function getDiagnosticReport(
   reportId: string,
 ): Promise<DiagnosticReportDto | null> {
@@ -274,39 +321,9 @@ export async function getDiagnosticReport(
   });
   if (!report) return null;
 
-  const attempts: DiagnosticAttemptDto[] = report.session.attempts.map((attempt) => ({
-    id: attempt.id,
-    itemId: attempt.itemId,
-    itemCode: attempt.item.itemCode,
-    skill: attempt.item.skill as DiagnosticSkill,
-    skillLabel:
-      DIAGNOSTIC_SKILL_LABEL_ZH[attempt.item.skill as DiagnosticSkill] ?? attempt.item.skill,
-    subskill: attempt.item.subskill,
-    status: attempt.status,
-    score: attempt.score,
-    responseText: attempt.responseText,
-    timeSpentSec: attempt.timeSpentSec,
-    hasAudio: attempt.assets.length > 0,
-    dimensions: parseJson(
-      attempt.assessment?.dimensionJson,
-      [] as Array<{ criterion: string; score: number; evidence: string; comment?: string }>,
-    ),
-    estimatedLevel: attempt.assessment?.estimatedLevel ?? null,
-    levelRange: parseJson<[string, string] | null>(attempt.assessment?.levelRangeJson, null),
-    confidence: attempt.assessment?.confidence ?? attempt.confidence,
-    limitations: parseJson<string[]>(attempt.assessment?.limitationsJson, []),
-    needsFollowUp: attempt.assessment?.needsFollowUp ?? false,
-    aiAudit: attempt.assessment?.assessorType === 'AI'
-      ? {
-          callLogId: attempt.assessment.aiCallLogId,
-          modelId: attempt.assessment.aiModelId,
-          promptVersionId: attempt.assessment.aiPromptVersionId,
-          rubricVersion: attempt.assessment.rubricVersion,
-        }
-      : null,
-    submittedAt: attempt.submittedAt.toISOString(),
-  }));
+  const attempts: DiagnosticAttemptDto[] = (await loadReportAttempts(report.session)).map(toAttemptDto);
 
+  const reportPlan = parseJson<{ sourceReportId?: string | null }>(report.session.planJson, {});
   const proposalRow = report.proposals[0] ?? null;
   const proposal = proposalRow
     ? {
@@ -331,6 +348,8 @@ export async function getDiagnosticReport(
   return {
     id: report.id,
     sessionId: report.sessionId,
+    sourceReportId:
+      typeof reportPlan.sourceReportId === 'string' ? reportPlan.sourceReportId : null,
     status: report.status,
     confidence: report.confidence,
     summary: report.summary,

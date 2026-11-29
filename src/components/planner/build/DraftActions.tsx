@@ -3,9 +3,7 @@
 /**
  * 构建器动作条：生成预览（零写库）→ 确认（写 PlanTask + PlanVersion）。
  *
- * 预览与确认共用同一份表单值（尤其 `budgetOverrideMinutes`）：它不进
- * `PlanningSnapshot.inputHash`，但会改变落库分钟 —— 两边不一致会让
- * 「预览 == 实际」被打破，confirm 端会以 `CONFLICT` 拒绝。
+ * 预览与确认共用同一份表单值和草稿身份；预算或草稿变化后，旧令牌必须失效。
  */
 
 import Link from 'next/link';
@@ -30,6 +28,8 @@ export function DraftActions({
   disabledReason,
   initialBudgetOverride,
   proposalId,
+  draftId,
+  stageActivation,
 }: {
   horizonDays: number;
   asOfDate: string;
@@ -40,6 +40,8 @@ export function DraftActions({
   disabledReason?: string;
   initialBudgetOverride?: number;
   proposalId?: string;
+  draftId?: string | null;
+  stageActivation?: { id: string; name: string } | null;
 }) {
   const router = useRouter();
   const [pending, startTransition] = useTransition();
@@ -55,7 +57,9 @@ export function DraftActions({
     carryover: BuildPlanPreviewResult['carryover'];
   } | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [draftId, setDraftId] = useState<string | null>(null);
+  const [savedDraftId, setSavedDraftId] = useState<string | null | undefined>(undefined);
+  const activeDraftId = savedDraftId === undefined ? draftId : savedDraftId;
+  const [stageActivationConfirmed, setStageActivationConfirmed] = useState(false);
 
   const budgetOverrideMinutes = budgetOverride.trim() === '' ? undefined : Number(budgetOverride);
 
@@ -64,11 +68,13 @@ export function DraftActions({
     asOfDate,
     horizonDays,
     ...(stageId ? { stageId } : {}),
+    ...(stageActivation ? { stageId: stageActivation.id } : {}),
     ...(planDate ? { planDate } : {}),
     ...(budgetOverrideMinutes !== undefined && Number.isFinite(budgetOverrideMinutes)
       ? { budgetOverrideMinutes }
       : {}),
     ...(proposalId ? { proposalId } : {}),
+    ...(activeDraftId ? { draftId: activeDraftId } : {}),
   };
 
   const runPreview = () => {
@@ -92,12 +98,14 @@ export function DraftActions({
         ...baseInput,
         snapshotId: preview.snapshotId,
         previewToken: preview.previewToken,
+        ...(stageActivation ? { confirmStageActivation: stageActivationConfirmed } : {}),
       });
       if (!result.ok) {
         setError(result.error);
         return;
       }
       setConfirmed(result.data);
+      setSavedDraftId(null);
       setPreview(null);
       router.refresh();
     });
@@ -111,7 +119,9 @@ export function DraftActions({
         setError(result.error);
         return;
       }
-      setDraftId(result.data.draftId);
+      setSavedDraftId(result.data.draftId);
+      setPreview(null);
+      router.refresh();
     });
   };
 
@@ -136,7 +146,11 @@ export function DraftActions({
               min={0}
               max={600}
               value={budgetOverride}
-              onChange={(event) => setBudgetOverride(event.target.value)}
+              onChange={(event) => {
+                setBudgetOverride(event.target.value);
+                setSavedDraftId(null);
+                setPreview(null);
+              }}
               placeholder="默认"
               className="w-16 rounded-md border border-line bg-surface px-1.5 py-0.5 text-xs text-ink"
             />
@@ -152,9 +166,9 @@ export function DraftActions({
       }
     >
       {error && <p className="mb-2 rounded-md bg-red-50 px-2 py-1 text-xs text-red-700">{error}</p>}
-      {draftId && (
+      {activeDraftId && (
         <p className="mb-2 text-xs text-inkMuted">
-          草稿已保存（快照 {draftId.slice(0, 8)}）：草稿只是锚点，还没有写入任何任务。
+          草稿已保存（快照 {activeDraftId.slice(0, 8)}）：草稿只是锚点，还没有写入任何任务。
         </p>
       )}
       {confirmed && (
@@ -196,8 +210,24 @@ export function DraftActions({
             ) : (
               <ThirtyDayMatrix structure={preview.layerStructure} />
             ))}
+          {stageActivation && (
+            <label className="flex items-start gap-2 rounded-md border border-amber-200 bg-amber-50 px-2.5 py-2 text-xs text-amber-900">
+              <input
+                type="checkbox"
+                checked={stageActivationConfirmed}
+                onChange={(event) => setStageActivationConfirmed(event.target.checked)}
+                className="mt-0.5"
+              />
+              <span>确认激活「{stageActivation.name}」阶段，并确认写入本次预览的学习计划。</span>
+            </label>
+          )}
           <div className="flex items-center gap-2">
-            <Button variant="primary" size="sm" onClick={runConfirm} disabled={pending}>
+            <Button
+              variant="primary"
+              size="sm"
+              onClick={runConfirm}
+              disabled={pending || Boolean(stageActivation && !stageActivationConfirmed)}
+            >
               {pending ? '写入中…' : '确认写入计划'}
             </Button>
             <button

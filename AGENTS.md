@@ -7,10 +7,10 @@
 ## IELTS Learning OS（单用户本地英语学习工作台）
 
 - 位置：`~/ielts-learning-os`（原在 `~/WorkBuddy/软件开发/ielts-learning-os`，为绕开沙箱故障迁出）。
-- 栈：Next.js 15 App Router + React 19 + TS strict + Tailwind v3 + Prisma 6 + SQLite（`prisma/dev.db`，**29 表**）+ Recharts v3 + zod v4 + Vitest 3。
-- 文档：`docs/00-sop-source.md`（SOP 结构化基线）、`01-prd.md`（冻结）、`02-architecture.md`、`04-qa-report.md`（v1.5 + 附录 F 执行回填）、`05-handover.md`、`06-v2-upgrade-plan.md`（v2 差异分析 + 迁移方案 + P1–P5 执行回填）；`README.md`（含 §12 迁移与回滚）+ `scripts/verify.sh`（9 步）为交付入口。
-- 测试：`src/lib/domain/__tests__/` **17 文件 / 407 用例**，只测纯函数。
-- **交付状态**：v1.5（2026-11-09）全链路已验证；**v2.0 P0–P5 全部交付（2026-11-16）**——P1 21→29 表幂等回填；P2 计划按配比生成 + 记录表单轨道化 + 周复盘三轨道净时长卡；P3 `/mediated` 媒介学习闭环（单事务四落）；P4 `/general`、`/ielts` 页面 + SkillAssessment/IeltsAssessment 评估录入 + 三门禁独立呈现 + 导航 13 项；P5 AI 建议本地规则引擎（`domain/suggestion.ts` 三纯函数 + `queries/weakness.ts` 独立聚合，每条建议带非空 basis，不编造成绩）。`tsc` 0 错 / `typecheck:test` 0 错 / **407/407 全绿** / `next build` **21 路由** / 16 页面冒烟全 200。`npm run dev` 即用。
+- 栈：Next.js 15 App Router + React 19 + TS strict + Tailwind v3 + Prisma 6 + SQLite（`prisma/dev.db`，v2.7.2 为 117 张表）+ Recharts v3 + zod v4 + Vitest 3。
+- 文档：`docs/00-sop-source.md`（SOP 结构化基线）、`01-prd.md`（冻结）、`02-architecture.md`、`04-qa-report.md`（v1.5 + 附录 F 执行回填）、`05-handover.md`、`06-v2-upgrade-plan.md`（v2 差异分析 + 迁移方案 + P1–P5 执行回填）；`README.md` + `scripts/verify.sh` 为交付入口；v2.7.2 状态以 `docs/v2.7.2-launch-checklist.md` 为准。
+- 测试：Vitest 覆盖纯函数、服务与动作集成；Playwright 覆盖 `/tmp/ielts-e2e-v272-active` 隔离库上的 E2E-01–08。最终实测数量见 `docs/v2.7.2-test-report.md` 与 `docs/v2.7.2-e2e-report.md`。
+- **交付状态**：v2.7.2 实现完成，**NOT READY FOR FIRST USE**。全量 Vitest 2025/2025、Playwright E2E-01–08 8/8 与隔离生产 build 已通过；剩余阻断项为真实 Provider smoke 未执行、生产依赖审计 6 high / 1 moderate，以及真实午夜/DST 开始—结束计时链未覆盖。不得把 fixture、NOT_RUN 或未执行项目写成验收通过。历史 v2.0 P0–P5 交付记录保留下文，不代表 v2.7.2 已放行。
 
 ### v2.0 三轨道（P1 已落地的基础设施）
 
@@ -36,6 +36,13 @@
 11. **浮点比较必须带容差**：`FLOAT_EPSILON=1e-9`。`0.7×4/4` 在 IEEE754 下是 0.6999999999999999，不加容差会把「恰好达标」判成不达标（D18）。
 12. **聚合读 `session.skill` 快照，不读 `task.skill`**：`taskId` 可空后，媒介学习 session 无任务，join task 会漏算（D21）。
 13. **四技能占比只走 `skillShare()`**：禁止用「多桶之和」当分母（D20 的成因）。
+14. **缺口证据语义**：`SkillGapDraft` 显式保留 `accuracyDelta` 与 `gapDirection`，并随规范化结果进入规划输入哈希和 `PlanningSnapshot.profileJson`；非法数值归一为未知，不能把未知与已知 0 互换。`SkillGap` 表没有新增这两列的物理列。
+15. **正式计划基线**：所有正式个性化计划必须经过统一诊断门禁，并在确认事务内按预期 `baselineReportId` 复核；普通维护记录可保存，但不得冒充正式计划。
+16. **快照不可变**：正式版本已引用的规划快照只读；确认时物化或复用同一快照，已保存草稿的 `draftId` 必须与预览快照一致。确认令牌绑定完整 `inputHash`、预算、库存、Carryover、基线、诊断提案和 MONTH 父版本指纹。
+17. **文件删除安全**：材料与诊断录音先同事务登记 outbox；删除前和重试时交叉核对六类资产表的等价物理引用，任一等价引用存在即保留文件。
+18. **测试与构建隔离**：测试库和上传目录使用显式 `/tmp` 路径；`npm run build` 会清理 `.next`，不得与 Playwright、Vitest、typecheck 或 dev server 并行。
+19. **主目标与证据口径**：首次向导只激活一个主学习目标，规划快照与解释统一通过 `resolveActivePlanningGoal()` 解析；规划证据复用 readiness 的有效性判定，排除归档、未来、invalid/aborted、技术失败、损坏条件、非法评分和无依据样本，独立完成还要求明确的空 `toolsAllowed`。
+20. **草稿优先级**：已保存草稿的候选优先级提升必须在预览与确认重算中覆盖默认评分，参与候选排序并进入草稿指纹；旧预览确认返回 `CONFLICT`，正式任务与决策审计保留提升后的优先级。
 
 ### 缺陷台账口径
 
@@ -47,6 +54,6 @@ v1.5 的 D16–D19 为首次真实执行才暴露（1 个编译阻断 + 1 个导
 
 ### 数据与环境注意
 
-- 数据库 `prisma/dev.db` 是真实学习数据，**禁止** `prisma db push` / `db:reset` 等会动数据的命令；迁移环境只需 `npm i` → `npx prisma generate`。
+- 数据库 `prisma/dev.db` 是真实学习数据，**禁止** `prisma db push` / `db:reset` 等会动数据的命令；迁移环境只需 `npm i` → `npx prisma generate`。v2.7.2 用户仅授权将当时已确认无价值学习数据的仓库内本地开发 `dev.db` 归档后重建（证据见 `docs/v2.7.2-database-reset-and-install.md`）；该授权不扩展到其他数据库、远程/生产库、uploads、录音或附件。已有用户库必须先备份，再在隔离副本演练版本化迁移与恢复。
 - 完整迁移与回滚见 `README.md` §6 与 §12。
 - 原 WorkBuddy 托管环境的沙箱经验（safe-delete-shim、Docker 逃生通道等）见 `.workbuddy/memory/MEMORY.md`「环境经验」节，仅在回到该环境时适用。

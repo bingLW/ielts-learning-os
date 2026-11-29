@@ -71,6 +71,8 @@ function gap(over: Partial<SkillGapDraft> = {}): SkillGapDraft {
     independentCount: 8,
     freshnessDays: 3,
     coverageRatio: 0.5,
+    accuracyDelta: 0.1,
+    gapDirection: 'COVERAGE',
     severity: 0.4,
     reason: '细节题准确率 0.5，低于目标',
     evidenceIds: ['ev1', 'ev2'],

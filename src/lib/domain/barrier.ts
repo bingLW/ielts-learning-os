@@ -98,7 +98,7 @@ export function canResolveBarrier(
   return { ok: true };
 }
 
-export interface BarrierStatInput extends BarrierRowLike {}
+export type BarrierStatInput = BarrierRowLike;
 
 export interface BarrierStats {
   activeCount: number;
