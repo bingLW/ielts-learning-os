@@ -17,6 +17,8 @@
     "test:e2e": "tsx scripts/e2e-v21.mts && tsx scripts/e2e-v22.mts && tsx scripts/e2e-v23.mts && vitest run src/lib/actions/__tests__/tutor.integration.test.ts src/lib/actions/__tests__/diagnostics.integration.test.ts",
     "test:provider:smoke": "tsx scripts/provider-smoke.mts",
     "test:provider:smoke:safety": "node --import tsx --test scripts/__tests__/provider-smoke-safety.test.mts",
+    "test:provider:smoke:fixtures": "node --import tsx --test scripts/__tests__/provider-smoke-fixtures.test.mts",
+    "test:provider:smoke:harness": "node --import tsx --test scripts/__tests__/provider-smoke-harness.test.mts",
     "db:generate": "prisma generate",
     "db:install:v271": "tsx scripts/install-v271.mts",
     "db:install:v272": "tsx scripts/install-v272.mts",

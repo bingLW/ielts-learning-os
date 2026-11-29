@@ -1,0 +1,10 @@
+command=npm test
+result=PASS exit=0
+vitest=4.1.12
+start=2026-11-30T07:51:16+08:00
+test_files=168
+tests=2034
+passed=2034
+failed=0
+duration_seconds=41.95
+development_database_guard=PASS

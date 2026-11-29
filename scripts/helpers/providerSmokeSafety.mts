@@ -36,8 +36,12 @@ export function resolveIsolatedSmokeDatabase(
   }
   let databasePath: string;
   try {
-    if (!statSync(candidate).isFile()) {
+    const stats = statSync(candidate);
+    if (!stats.isFile()) {
       return { ok: false, reason: '冒烟测试数据库路径必须是普通文件' };
+    }
+    if (stats.nlink !== 1) {
+      return { ok: false, reason: '安全阻断：冒烟测试数据库不得是硬链接，避免写入其他路径共享的数据库' };
     }
     databasePath = realpathSync(candidate);
   } catch {

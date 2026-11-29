@@ -1,0 +1,11 @@
+=== no opt-in ===
+command=npm run test:provider:smoke
+{"status":"NOT_RUN","fixtureVersion":"synthetic-v273-1","reason":"未显式设置 AI_SMOKE_OPT_IN=1","exitCode":0}
+
+=== opt-in without consent ===
+command=AI_SMOKE_OPT_IN=1 npm run test:provider:smoke
+{"status":"NOT_RUN","fixtureVersion":"synthetic-v273-1","reason":"未显式确认 AI_SMOKE_CONSENT=1，不进行第三方外发","exitCode":0}
+
+=== opt-in and consent without credentials ===
+command=AI_SMOKE_OPT_IN=1 AI_SMOKE_CONSENT=1 npm run test:provider:smoke
+{"status":"NOT_CONFIGURED","fixtureVersion":"synthetic-v273-1","reason":"缺少 Provider API Key","exitCode":0}

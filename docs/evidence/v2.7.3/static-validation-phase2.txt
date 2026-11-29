@@ -1,0 +1,12 @@
+command=npm run typecheck
+result=PASS exit=0
+
+command=npm run typecheck:test
+result=PASS exit=0
+
+command=npm run typecheck:e2e
+result=PASS exit=0
+
+command=npm run lint
+result=PASS exit=0
+warnings=0

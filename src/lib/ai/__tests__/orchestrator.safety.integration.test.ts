@@ -213,6 +213,59 @@ describe('v2.7.1 外发同意与预算安全', () => {
     expect(await prisma.aICallLog.count()).toBe(1);
   });
 
+  it.each([429, 404])('Provider HTTP %i 失败时释放预占并记录错误，不回退 Mock', async (status) => {
+    await configureExternal(true);
+    const fetchMock = vi.fn(async () => new Response('unavailable sk-abcdefgh12345678', { status }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    const result = await completion();
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.code).toBe('PROVIDER_ERROR');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(await reservedUsd()).toBe(0);
+    const log = await prisma.aICallLog.findUniqueOrThrow({ where: { id: result.logId! } });
+    expect(log).toMatchObject({ status: 'ERROR', errorCode: 'PROVIDER_ERROR' });
+    expect(log.redactedMetadataJson).not.toContain('sk-abcdefgh12345678');
+  });
+
+  it('Provider 返回非法 JSON 时标记 INVALID_OUTPUT，释放预占且不回退 Mock', async () => {
+    await configureExternal(true);
+    const fetchMock = vi.fn(async () => new Response(
+      JSON.stringify({ choices: [{ message: { content: 'not json' } }] }),
+      { status: 200 },
+    ));
+    vi.stubGlobal('fetch', fetchMock);
+
+    const result = await completion();
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.code).toBe('INVALID_OUTPUT');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(await reservedUsd()).toBe(0);
+    const log = await prisma.aICallLog.findUniqueOrThrow({ where: { id: result.logId! } });
+    expect(log).toMatchObject({ status: 'INVALID_OUTPUT', errorCode: 'INVALID_OUTPUT' });
+  });
+
+  it('Provider 超时重试后释放预占，错误状态为 TIMEOUT', async () => {
+    await configureExternal(true);
+    const fetchMock = vi.fn(async () => {
+      const error = new Error('aborted');
+      error.name = 'AbortError';
+      throw error;
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const result = await completion();
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.code).toBe('TIMEOUT');
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(await reservedUsd()).toBe(0);
+    const log = await prisma.aICallLog.findUniqueOrThrow({ where: { id: result.logId! } });
+    expect(log).toMatchObject({ status: 'TIMEOUT', errorCode: 'TIMEOUT' });
+  });
+
   it('Provider 抛异常时释放预占，错误摘要脱敏', async () => {
     await configureExternal(true);
     vi.spyOn(OpenAICompatibleProvider.prototype, 'complete').mockRejectedValue(

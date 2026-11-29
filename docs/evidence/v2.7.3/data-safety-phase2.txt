@@ -1,0 +1,9 @@
+phase1_recorded_sha256=42fb0d40bb84e1be07b3d517eb710c2e996bd7f1d74551dba12d6a918e67c389
+phase2_observed_sha256=f98fdda6b53e4deb8da9fc7d66bf8980391a342941dfdf497200e2c7aa1b6aac
+physical_hash_matches_phase1=false
+phase1_commit_time=2026-11-29T14:31:17+08:00
+dev_db_mtime=2026-11-29T21:26:33+08:00
+phase2_final_full_vitest_start=2026-11-30T07:51:16+08:00
+full_vitest_development_db_guard=PASS
+post_test_sha256=f98fdda6b53e4deb8da9fc7d66bf8980391a342941dfdf497200e2c7aa1b6aac
+interpretation=Hash mismatch predates the Phase 2 test window; the exact intervening change is NOT_VERIFIABLE from available evidence. Phase 2 did not reset, migrate, or delete the database.

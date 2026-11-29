@@ -1,0 +1,24 @@
+=== provider and orchestrator tests ===
+command=npm test -- src/lib/ai/__tests__/provider.test.ts src/lib/ai/__tests__/orchestrator.safety.integration.test.ts
+result=PASS exit=0
+provider.test.ts: 12 passed
+orchestrator.safety.integration.test.ts: 12 passed
+total: 2 files, 24 tests passed
+
+=== isolation and preflight tests ===
+command=npm run test:provider:smoke:safety
+result=PASS exit=0
+total: 8 tests passed
+coverage=/tmp isolation, path traversal, symlink escape, live dev.db rejection, hardlink rejection, invalid database URLs, missing model id, missing explicit model pricing
+
+=== fixture tests ===
+command=npm run test:provider:smoke:fixtures
+result=PASS exit=0
+total: 3 tests passed
+coverage=writing evidence anchoring, grammar category and evidence anchoring, plan candidate allowlist/deduplication/budget
+
+=== local HTTP harness (not real provider) ===
+command=npm run test:provider:smoke:harness
+result=PASS exit=0
+total: 1 test passed
+observed=child smoke exit code 2; status DEGRADED; failureMatrix NOT_RUN; consent-negative provider requests 0; writing/grammar/plan PASS; formal plan counts unchanged; provider requests 3; synthetic API key absent from stdout

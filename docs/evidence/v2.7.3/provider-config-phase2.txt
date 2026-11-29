@@ -1,0 +1,1 @@
+{"credentialRows":0,"externalAiEnabled":null,"activeModelConfigs":0,"apiKeyEnvPresent":false,"baseUrlEnvPresent":false,"modelEnvPresent":false,"credentialKeyFilePresent":true,"credentialSecretEnvPresent":false}

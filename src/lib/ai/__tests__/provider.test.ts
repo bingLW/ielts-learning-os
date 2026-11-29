@@ -122,6 +122,44 @@ describe('OpenAICompatibleProvider', () => {
     if (!result.ok) expect(result.code).toBe('INVALID_OUTPUT');
   });
 
+  it.each([429, 500, 503])('HTTP %i 返回 PROVIDER_ERROR，且保留状态码并脱敏', async (status) => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response('rate limited sk-abcdefgh12345678', { status })),
+    );
+    const result = await new OpenAICompatibleProvider(options).complete(request());
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.code).toBe('PROVIDER_ERROR');
+      expect(result.message).toContain(String(status));
+      expect(result.message).toContain('[key]');
+      expect(result.message).not.toContain('abcdefgh12345678');
+    }
+  });
+
+  it('模型不可用返回 PROVIDER_ERROR，不回退 Mock', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response('model not found', { status: 404 })),
+    );
+    const result = await new OpenAICompatibleProvider(options).complete(request());
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.code).toBe('PROVIDER_ERROR');
+      expect(result.message).toContain('404');
+    }
+  });
+
+  it('响应缺少 choices 时返回 INVALID_OUTPUT', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response(JSON.stringify({ usage: {} }), { status: 200 })),
+    );
+    const result = await new OpenAICompatibleProvider(options).complete(request());
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.code).toBe('INVALID_OUTPUT');
+  });
+
   it('网络异常与超时分别归类', async () => {
     vi.stubGlobal(
       'fetch',

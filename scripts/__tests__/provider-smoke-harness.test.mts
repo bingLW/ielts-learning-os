@@ -1,0 +1,135 @@
+import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { join, resolve, dirname } from 'node:path';
+import { test } from 'node:test';
+import { promisify } from 'node:util';
+import { fileURLToPath } from 'node:url';
+import { SYNTHETIC_CANDIDATES, WRITING_FIXTURE } from '../fixtures/provider-smoke.mts';
+
+const execFileAsync = promisify(execFile);
+const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
+const runSmoke = (env: NodeJS.ProcessEnv) => execFileAsync(
+  process.execPath,
+  ['--import', 'tsx', 'scripts/provider-smoke.mts'],
+  { cwd: root, env, timeout: 60_000, maxBuffer: 1024 * 1024 },
+);
+
+test('本地 HTTP 桩可验证完整 smoke 流程，但结果保持 DEGRADED 且不是真实 Provider 验收', { timeout: 90_000 }, async () => {
+  const directory = mkdtempSync('/tmp/ielts-provider-harness-');
+  const databasePath = join(directory, 'smoke.sqlite');
+  await execFileAsync(process.execPath, ['--import', 'tsx', 'scripts/install-v272.mts', '--db', databasePath], {
+    cwd: root,
+    env: { ...process.env, DATABASE_URL: `file:${databasePath}` },
+    timeout: 60_000,
+  });
+  let requests = 0;
+  const server = createServer((request, response) => {
+    requests += 1;
+    assert.equal(request.headers.authorization, 'Bearer synthetic-harness-key');
+    let body = '';
+    request.setEncoding('utf8');
+    request.on('data', (chunk) => { body += chunk; });
+    request.on('end', () => {
+      const payload = JSON.parse(body) as { messages: Array<{ content: string }> };
+      assert.equal(payload.messages[0].content.includes('synthetic-harness-key'), false);
+      const prompt = payload.messages.map((message) => message.content).join('\n');
+      let content: unknown;
+      if (prompt.includes('请输出写作评估 JSON')) {
+        content = {
+          estimated_level: 'A2',
+          level_range: ['A2', 'B1'],
+          dimensions: [
+            { criterion: '任务回应', score: 1, evidence: 'I prefer short daily study sessions' },
+            { criterion: '连贯与衔接', score: 1, evidence: 'For example, twenty minutes of reading each evening' },
+            { criterion: '语言准确性', score: 1, evidence: 'This routine also reduces stress before an examination.' },
+          ],
+          strengths: ['Synthetic response only'],
+          issues: [],
+          confidence: 'LOW',
+          limitations: 'Synthetic local HTTP fixture; not an official score.',
+          needs_follow_up: true,
+        };
+        assert.ok(prompt.includes(WRITING_FIXTURE.learnerAnswer));
+      } else if (prompt.includes('请输出错误分类 JSON')) {
+        content = {
+          categories: ['主谓一致', '一般过去时'],
+          evidence: ['He go to school every day.', 'Yesterday I buy a new notebook.'],
+          confidence: 'HIGH',
+        };
+      } else if (prompt.includes('请输出 picks JSON')) {
+        content = {
+          picks: SYNTHETIC_CANDIDATES.map((candidate, index) => ({
+            candidate_key: candidate.candidateKey,
+            why: 'Synthetic ordering only',
+            suggested_order: index + 1,
+          })),
+        };
+      } else {
+        response.writeHead(500);
+        response.end('unexpected prompt');
+        return;
+      }
+      response.writeHead(200, { 'content-type': 'application/json' });
+      response.end(JSON.stringify({
+        choices: [{ message: { content: JSON.stringify(content) } }],
+        usage: { prompt_tokens: 10, completion_tokens: 5 },
+      }));
+    });
+  });
+  await new Promise<void>((resolveListen) => server.listen(0, '127.0.0.1', resolveListen));
+  const address = server.address();
+  assert.ok(address && typeof address !== 'string');
+
+  try {
+    let stdout = '';
+    let failureMessage = '';
+    let exitCode = 0;
+    try {
+      const result = await runSmoke({
+        ...process.env,
+        AI_SMOKE_OPT_IN: '1',
+        AI_SMOKE_CONSENT: '1',
+        AI_PROVIDER_API_KEY: 'synthetic-harness-key',
+        AI_PROVIDER_BASE_URL: `http://127.0.0.1:${address.port}/v1`,
+        AI_PROVIDER_MODEL: 'synthetic-harness-model',
+        AI_SMOKE_INPUT_PRICE_PER_MTOK: '0',
+        AI_SMOKE_OUTPUT_PRICE_PER_MTOK: '0',
+        DATABASE_URL: `file:${databasePath}`,
+      });
+      stdout = result.stdout;
+    } catch (error) {
+      const failure = error as { code?: number; stdout?: string; stderr?: string; message?: string };
+      exitCode = failure.code ?? -1;
+      stdout = failure.stdout ?? '';
+      failureMessage = failure.stderr ?? failure.message ?? '';
+    }
+    assert.equal(exitCode, 2, `${stdout}\n${failureMessage}`);
+    const report = JSON.parse(stdout.trim().split('\n').at(-1) ?? '{}') as {
+      status: string;
+      providerRequests: number;
+      failureMatrix: string;
+      consentNegative: { status: string; providerRequests: number };
+      writing: { status: string };
+      grammar: { status: string };
+      planSuggestion: { status: string; planCountsBefore: unknown; planCountsAfter: unknown };
+      calls: Array<{ status: string; model: string }>;
+    };
+    assert.equal(report.status, 'DEGRADED');
+    assert.equal(report.failureMatrix, 'NOT_RUN');
+    assert.deepEqual(report.consentNegative, { status: 'PASS', providerRequests: 0 });
+    assert.equal(report.writing.status, 'PASS');
+    assert.equal(report.grammar.status, 'PASS');
+    assert.equal(report.planSuggestion.status, 'PASS');
+    assert.deepEqual(report.planSuggestion.planCountsBefore, report.planSuggestion.planCountsAfter);
+    assert.equal(report.providerRequests, 3);
+    assert.equal(requests, 3);
+    assert.equal(report.calls.length, 3);
+    assert.ok(report.calls.every((call) => call.status === 'OK' && call.model === 'synthetic-harness-model'));
+    assert.equal(stdout.includes('synthetic-harness-key'), false);
+  } finally {
+    await new Promise<void>((resolveClose, reject) => server.close((error) => error ? reject(error) : resolveClose()));
+    rmSync(directory, { recursive: true, force: true });
+  }
+});

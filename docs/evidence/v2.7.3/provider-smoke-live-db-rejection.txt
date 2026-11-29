@@ -1,0 +1,7 @@
+=== relative live database path ===
+command=AI_SMOKE_OPT_IN=1 AI_SMOKE_CONSENT=1 AI_PROVIDER_API_KEY=synthetic-rejection-key AI_PROVIDER_BASE_URL=http://127.0.0.1:1/v1 AI_PROVIDER_MODEL=synthetic-rejection-model AI_SMOKE_INPUT_PRICE_PER_MTOK=0 AI_SMOKE_OUTPUT_PRICE_PER_MTOK=0 DATABASE_URL=file:./dev.db npm run test:provider:smoke
+{"status":"FAIL","fixtureVersion":"synthetic-v273-1","reason":"冒烟测试数据库必须使用绝对路径","exitCode":1}
+
+=== absolute live database path ===
+command=AI_SMOKE_OPT_IN=1 AI_SMOKE_CONSENT=1 AI_PROVIDER_API_KEY=synthetic-rejection-key AI_PROVIDER_BASE_URL=http://127.0.0.1:1/v1 AI_PROVIDER_MODEL=synthetic-rejection-model AI_SMOKE_INPUT_PRICE_PER_MTOK=0 AI_SMOKE_OUTPUT_PRICE_PER_MTOK=0 DATABASE_URL=file:/Users/bing/ielts-learning-os/prisma/dev.db npm run test:provider:smoke
+{"status":"FAIL","fixtureVersion":"synthetic-v273-1","reason":"安全阻断：不得对真实 prisma/dev.db 执行 Provider 冒烟测试","exitCode":1}
