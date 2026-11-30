@@ -2,6 +2,39 @@
 
 本项目采用手工维护的版本记录；每个条目只列已实际执行并验证的内容。
 
+## v2.7.3 — 2026-11-30（生产验证；NOT READY FOR FIRST USE）
+
+### 依赖安全与 PDF.js 兼容
+
+- `pdfjs-dist` 升级到 `6.5.438`，适配 PDF.js 6 的 loading task 销毁语义；生产审计 High 清零。
+- 通过受控 override 修复 Prisma 传递链的 `deepmerge-ts` / `effect`、Next 内嵌 PostCSS 风险；Vitest 升级到 `4.1.12`，清除开发链 Critical。
+- 最终生产与全量 `npm audit` 均为 0 Critical / 0 High / 0 Moderate / 0 Low；lockfile 已提交。
+
+### 真实 Provider 冒烟工具
+
+- 新增 `scripts/provider-smoke.mts`、合成 fixtures、隔离路径保护、同意负向检查和失败矩阵。
+- 本地 HTTP 桩验证三类调用、结构化输出、日志、脱敏、预算释放和正式计划零写；该结果保持 `DEGRADED`，不冒充真实 Provider。
+- 当前真实 Provider 为 `NOT_RUN`，Gate C 未通过；没有配置凭据，没有向第三方发送数据。
+
+### 计时、时区与 DST
+
+- 计时服务公开入口增加可注入时钟，生产仍使用服务端时间；重复 stop 幂等，并发 stop 仅一个成功。
+- 新增按真实活跃秒数跨午夜拆分整数分钟，修复午夜边界可能向零活跃日期分配分钟的问题。
+- 覆盖暂停/恢复、纽约春季 23 小时、秋季 25 小时、新加坡无 DST、历史 UTC instant 与业务日快照。
+
+### 数据初始化、备份与恢复
+
+- 按授权归档重建仓库内本地 `prisma/dev.db`；旧库逐字节保留，新库 117 张表、10 条权威迁移、完整性/外键通过，11 类学习记录为 0。
+- 验证正式全新安装、SQLite 一致性快照、数据库 + uploads bundle、隔离恢复、附件引用校验与 21 个负向拒绝用例。
+- 跨存储一致性备份要求停止应用；操作约束已写入部署指南。
+
+### 浏览器回归与发布记录
+
+- Playwright 扩展为 E2E-01–10，覆盖复测/周复盘、0 分钟预算/休息日、音频元数据失败回滚和重复 key 回归断言。
+- 最终全量 Vitest 169 文件 / 2048 用例通过；Playwright 10/10 通过，无 skipped、flaky 或 pageerror。
+- 新增发布报告、Gate A–H 检查单、首次使用 Runbook、运维指南与固定提交证据。
+- 总体保持 **NOT READY FOR FIRST USE**：真实 Provider 未验收，且尚未批准 Offline Limited Mode。
+
 ## v2.7.2 — 2026-11-29（首次使用收尾；NOT READY FOR FIRST USE）
 
 ### 首次使用与诊断门禁

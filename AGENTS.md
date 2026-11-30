@@ -7,10 +7,10 @@
 ## IELTS Learning OS（单用户本地英语学习工作台）
 
 - 位置：`~/ielts-learning-os`（原在 `~/WorkBuddy/软件开发/ielts-learning-os`，为绕开沙箱故障迁出）。
-- 栈：Next.js 15 App Router + React 19 + TS strict + Tailwind v3 + Prisma 6 + SQLite（`prisma/dev.db`，v2.7.2 为 117 张表）+ Recharts v3 + zod v4 + Vitest 3。
-- 文档：`docs/00-sop-source.md`（SOP 结构化基线）、`01-prd.md`（冻结）、`02-architecture.md`、`04-qa-report.md`（v1.5 + 附录 F 执行回填）、`05-handover.md`、`06-v2-upgrade-plan.md`（v2 差异分析 + 迁移方案 + P1–P5 执行回填）；`README.md` + `scripts/verify.sh` 为交付入口；v2.7.2 状态以 `docs/v2.7.2-launch-checklist.md` 为准。
-- 测试：Vitest 覆盖纯函数、服务与动作集成；Playwright 覆盖 `/tmp/ielts-e2e-v272-active` 隔离库上的 E2E-01–08。最终实测数量见 `docs/v2.7.2-test-report.md` 与 `docs/v2.7.2-e2e-report.md`。
-- **交付状态**：v2.7.2 实现完成，**NOT READY FOR FIRST USE**。全量 Vitest 2025/2025、Playwright E2E-01–08 8/8 与隔离生产 build 已通过；剩余阻断项为真实 Provider smoke 未执行、生产依赖审计 6 high / 1 moderate，以及真实午夜/DST 开始—结束计时链未覆盖。不得把 fixture、NOT_RUN 或未执行项目写成验收通过。历史 v2.0 P0–P5 交付记录保留下文，不代表 v2.7.2 已放行。
+- 栈：Next.js 15 App Router + React 19 + TS strict + Tailwind v3 + Prisma 6 + SQLite（`prisma/dev.db`，117 张表）+ Recharts v3 + zod v4 + Vitest 4。
+- 文档：`docs/00-sop-source.md`（SOP 结构化基线）、`01-prd.md`（冻结）、`02-architecture.md`、`04-qa-report.md`（v1.5 + 附录 F 执行回填）、`05-handover.md`、`06-v2-upgrade-plan.md`（v2 差异分析 + 迁移方案 + P1–P5 执行回填）；`README.md` + `scripts/verify.sh` 为交付入口；v2.7.3 发布状态以 `docs/v2.7.3-release-checklist.md` 为准。
+- 测试：Vitest 覆盖纯函数、服务与动作集成；Playwright 覆盖 `/tmp/ielts-e2e-v272-active` 隔离库上的 E2E-01–10。最终实测数量见 `docs/v2.7.3-e2e-report.md` 与 `docs/v2.7.3-release-report.md`。
+- **交付状态**：v2.7.3 加固完成，**NOT READY FOR FIRST USE**。生产与全量依赖审计均为 0 漏洞，全量 Vitest 2048/2048、Playwright E2E-01–10 10/10 与隔离生产 build 已通过；剩余阻断项为真实 Provider smoke 未执行，且尚未批准 Offline Limited Mode。不得把 fixture、NOT_RUN 或未执行项目写成验收通过。
 
 ### v2.0 三轨道（P1 已落地的基础设施）
 

@@ -1,8 +1,8 @@
 # IELTS Learning OS
 
-单用户、本地优先的英语学习闭环工作台：按用户当日可用时间与阶段证据生成计划，用数据库计时器把「计划 → 执行 → 记录 → 诊断 → 复习 → 复盘」串成一条闭环。v2.7.2 新增首次使用向导与强制诊断基线门禁，使用动态预算（建议值 60 分钟，可配置），不把固定 240–300 分钟当成人人适用的门槛；计划、执行与分析统计均由数据库聚合和纯函数计算。
+单用户、本地优先的英语学习闭环工作台：按用户当日可用时间与阶段证据生成计划，用数据库计时器把「计划 → 执行 → 记录 → 诊断 → 复习 → 复盘」串成一条闭环。v2.7.2 新增首次使用向导与强制诊断基线门禁，使用动态预算（建议值 60 分钟，可配置为 0 分钟或 1–600 分钟），不把固定 240–300 分钟当成人人适用的门槛；计划、执行与分析统计均由数据库聚合和纯函数计算。v2.7.3 完成生产依赖修复、真实 Provider 冒烟工具、计时与 DST 加固、数据库/备份恢复验证和完整浏览器回归。
 
-> **当前发布状态：NOT READY FOR FIRST USE。** 本地开发库已安全归档重建，全量 Vitest 2025/2025、Playwright E2E-01–08 8/8 与隔离生产 build 已通过；真实 Provider Smoke Test 未执行，生产依赖审计仍有 6 个 high / 1 个 moderate，真实午夜/DST 开始—结束计时链仍未覆盖。不得把本地 fixture 或未执行项目写成验收通过。
+> **当前发布状态：NOT READY FOR FIRST USE。** 生产与全量依赖审计均为 0 漏洞，全量 Vitest 2048/2048、Playwright E2E-01–10 10/10 与隔离生产 build 已通过；真实 Provider Smoke Test 仍为 `NOT_RUN`，且尚未批准 Offline Limited Mode。不得把本地 fixture 或未执行项目写成验收通过。放行条件见 `docs/v2.7.3-release-checklist.md`。
 
 **v2.0 起支持三条并行学习轨道**，三者分别统计、分别验收，**绝不合并成一个「总能力分」**：
 
@@ -64,7 +64,7 @@
 | 数据库 | SQLite + Prisma 6 | 数据文件 `prisma/dev.db`，117 张表（v2.7.2 新增 FirstUseState 与 FileDeletionRetry 2 张表，并为 PlacementReport 增加 confirmedAt；历史增量见 §6） |
 | 校验 | zod v4 | 所有输入在 Server Action 入口校验，失败返回字段级错误；AI 结构化输出同样过 zod Schema |
 | 图表 | Recharts v3 | 全部 `'use client'`，统一走 `components/charts/ChartFrame` 挂载守卫 |
-| 测试 | Vitest 3 + Playwright 1.58 + Node 内置测试 | **168 个文件 / 2025 条用例**（v2.7.2 全量实测）；Playwright E2E-01–08 **8/8**（494.15 秒）；另运行 migration/backup 脚本测试与 legacy E2E；集成与浏览器测试使用显式 `/tmp` 隔离库和独立存储目录 |
+| 测试 | Vitest 4.1.12 + Playwright 1.58.2 + Node 内置测试 | **169 个文件 / 2048 条用例**（v2.7.3 全量实测）；Playwright E2E-01–10 **10/10**（8.4 分钟）；另运行 migration/backup 脚本测试与 legacy E2E；集成与浏览器测试使用显式 `/tmp` 隔离库和独立存储目录 |
 
 ## 3. 环境要求
 
@@ -121,7 +121,7 @@ seed 只写「定义型数据」：用户配置、3 条学习目标、4 个阶�
 | `npm run dev` | 开发服务器（热更新） |
 | `npm run build` | 生产构建；**首次构建请关注第 8 节的已知限制** |
 | `npm run start` | 启动生产构建产物（需先 build） |
-| `npm test` | 全部 Vitest 回归（168 文件 / 2025 用例，含 `/tmp` 备份恢复演练） |
+| `npm test` | 全部 Vitest 回归（169 文件 / 2048 用例，含 `/tmp` 备份恢复演练） |
 | `npm run lint` | ESLint 9 flat config；排除 `.next` 与测试报告等生成产物 |
 | `npm run test:watch` | 监听模式 |
 | `npm run test:e2e` | v2.1 + v2.2 + v2.3 + v2.4 + v2.4.1 端到端验收；全部使用显式 `/tmp` 隔离库，不读真实库 |
@@ -133,7 +133,7 @@ seed 只写「定义型数据」：用户配置、3 条学习目标、4 个阶�
 | `npm run typecheck` | `tsc --noEmit`；注意 `tsconfig.json` 排除了测试目录 |
 | `npm run typecheck:test` | 单独检查测试文件的类型（`tsconfig.test.json`） |
 | `npm run typecheck:e2e` | 检查 Playwright E2E 源码类型 |
-| `npm run test:e2e:playwright` | 在 `/tmp/ielts-e2e-v272-active` 隔离库运行 E2E-01–08；保存 JSON、日志、截图与 trace |
+| `npm run test:e2e:playwright` | 在 `/tmp/ielts-e2e-v272-active` 隔离库运行 E2E-01–10；保存 JSON、日志、截图与 trace |
 | `npm run test:migration:v272` | v2.7.2 纯加法迁移与安全拒绝测试 |
 | `npm run db:install:v272 -- --db /tmp/new.db` | 版本化首次安装；只接受临时目录空库，登记权威迁移 checksum |
 | `npm run db:generate` | 重新生成 Prisma Client |
@@ -196,11 +196,11 @@ seed 只写「定义型数据」：用户配置、3 条学习目标、4 个阶�
 | L9 | 本地开发库历史 `db push` 事故已按授权归档重建（v2.7.2） | 旧库与一致性快照保留在 `backups/database/v2.7.2/`；新库 11 类学习记录为 0。该处置不构成生产库迁移授权，已有用户库仍禁止 `db push`/`db:reset` |
 | L10 | 趋势图至少需要 2 个非空有效点 | 只有 1 个点时显示「有效数据点不足」，不补 0，也不把已有汇总值说成没有数据 |
 | L11 | 真实 Provider Smoke Test 未执行 | 缺少合法凭据与显式第三方外发同意时保持 NOT_RUN / NOT CONFIGURED；本地 AI fixture 不算真实 Provider 验收 |
-| L12 | 生产依赖审计仍有 6 high / 1 moderate | npm 给出的修复涉及 Next 16、Prisma 7、PDF.js 6 大版本升级；未擅自升级，当前版本保持 NOT READY，详见发布检查单 |
+| L12 | Sharp 可选依赖仍被 npm 显示为 extraneous | `@emnapi/runtime` 与 `@img/sharp-wasm32` 来自 lockfile 的可选平台链，未进入顶层 manifest；`npm ci`、audit、构建和运行通过。后续仅在 npm/Sharp 修复展开行为时重新评估，不手工删除 lockfile entry |
 
 ## 9. 测试说明
 
-`npm test` 当前覆盖 **168 个文件、2025 条用例**（v2.7.2 全量实测）。绝大多数针对纯函数；集成测试由 `createTestDb(delegates)` 在系统临时目录从 schema 建库并写入声明夹具，**不复制、不清空真实 `prisma/dev.db`**。AI 单测通过 spy 注入假响应，不发外部请求；Playwright 使用独立 `/tmp` 数据库与存储目录。`npm run build` 与 `npm test` 应顺序执行：并行构建会清理 `.next`，可能让类型检查读到已删除的生成文件。
+`npm test` 当前覆盖 **169 个文件、2048 条用例**（v2.7.3 全量实测）。绝大多数针对纯函数；集成测试由 `createTestDb(delegates)` 在系统临时目录从 schema 建库并写入声明夹具，**不复制、不清空真实 `prisma/dev.db`**。AI 单测通过 spy 注入假响应，不发外部请求；Playwright 使用独立 `/tmp` 数据库与存储目录。`npm run build` 与 `npm test` 应顺序执行：并行构建会清理 `.next`，可能让类型检查读到已删除的生成文件。
 
 下表保留 v2.0 时期的领域纯函数用例分布（当时 14 文件 / 306 用例），后续版本的新增用例见 §13–§15。
 
@@ -943,4 +943,22 @@ node scripts/migrations/v2.7.1.mjs --db /tmp/ielts-v271-copy.db
 | `docs/v2.7.2-e2e-report.md` | Playwright E2E-01–08 与证据路径 |
 | `docs/v2.7.2-launch-checklist.md` | 发布检查单与剩余阻断项 |
 
-当前发布状态仍为 **NOT READY FOR FIRST USE**：真实 Provider Smoke Test 未执行，生产依赖审计有 6 high / 1 moderate，可用修复要求大版本升级；真实午夜/DST 开始—结束计时链仍未覆盖。Playwright E2E-01–08 与隔离生产 build 已通过，详见测试与 E2E 报告。
+v2.7.2 当时的发布状态为 **NOT READY FOR FIRST USE**；后续阻断项已在 v2.7.3 重新验证，当前状态以下一节为准。
+
+## 21. v2.7.3 生产验证与首次使用发布加固
+
+- 修复 PDF.js 6 High 风险及 Prisma 传递依赖、PostCSS、Vitest 开发链漏洞；生产与全量 `npm audit` 均为 0。
+- 新增真实 Provider Smoke Test 脚本、合成 fixtures、双重 opt-in、`/tmp` 隔离库保护与失败矩阵；真实 Provider 当前为 `NOT_RUN`。
+- 计时服务增加可注入时钟，修复活跃秒数跨午夜拆分，覆盖暂停/恢复、幂等、并发 stop、纽约 DST 与无 DST 时区。
+- 本地开发库按授权归档重建；全新安装、SQLite 一致性备份、数据库 + uploads bundle、隔离恢复和 21 个负向用例通过。
+- 浏览器 E2E 扩展为 E2E-01–10，新增复测/周复盘、0 分钟预算/休息日、音频元数据失败回滚与重复 key 回归断言。
+
+| 文档 | 内容 |
+| --- | --- |
+| `docs/v2.7.3-release-report.md` | 固定提交、最终验证结果与总体判定 |
+| `docs/v2.7.3-release-checklist.md` | Gate A–H 放行条件与剩余阻断项 |
+| `docs/v2.7.3-first-use-runbook.md` | 首次使用操作与故障排查 |
+| `docs/v2.7.3-operations-guide.md` | 部署、Provider、备份恢复与隐私边界 |
+| `docs/v2.7.3-e2e-report.md` | 业务回归与 Playwright E2E-01–10 证据 |
+
+当前发布状态仍为 **NOT READY FOR FIRST USE**：Gate C 真实 Provider Smoke Test 为 `NOT_RUN`，且尚未批准并落实 Offline Limited Mode。其他 Gate 的最终判定以固定提交验证报告为准。
