@@ -1,0 +1,15 @@
+command=npm run test:e2e:playwright
+result=PASS exit=0
+playwright=1.58.2
+tests=8
+passed=8
+failed=0
+duration=8.0m
+browser_coverage=empty install, diagnosis gate, four-skill diagnosis, draft budgets, timer lifecycle, carryover, timezone attribution, failure and transaction paths
+additional_phase3_coverage=E2E-05 reload and second-tab recovery while timer is running; >60 second real heartbeat interval
+tested_e2e_sha256=a262d98808a87bb1879c3586b9eb3fe06c7b7384bd80ffe096cabf63fc1d07b5
+tested_timer_service_sha256=5aec453d68a1c7ffcf610ce1dc261d49158e47e124de92fd99f6dd766aaf8cac
+tested_timer_integration_test_sha256=68cbc810eea14abdef223fb873ba3b7b4339873e066336990b4c6cd1b4f5dd5c
+tested_timezone_test_sha256=1a7c54157e28aaab749de5edf3164f6ca6484840f34de8458b5703635e544402
+tested_date_sha256=15f5b76544d6f92cd978b418f8999a41505e6356c27d11dc5727c908cccd2d56
+note=The browser run used the final application and E2E sources. The later timer integration test change only strengthened the deterministic concurrency harness and was validated separately by focused tests, 10-run stress, full Vitest, typecheck and lint.

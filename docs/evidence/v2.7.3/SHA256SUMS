@@ -2,6 +2,7 @@ d8545449c365ee2db05d19a737ed4de8c3723d269e0ae363645d721bc3babdd8  docs/evidence/
 405a4d392ac37db00511a0ada308145b804a4b9332f7f8274087bc3200e6d146  docs/evidence/v2.7.3/build-final.txt
 8ba17442b6253af55b808609a5c53c581cc1cdea78de38a503a0c920f910eec5  docs/evidence/v2.7.3/data-safety-phase1.txt
 272eb739b0808c0f586fe185dc9d587b8ea742ad0dc2c74f2a04a2c021845b83  docs/evidence/v2.7.3/data-safety-phase2.txt
+96a0c897337f7ceb8927118ee2c8d43cbfa65a2a8bfabffb31f69e07b3d793d8  docs/evidence/v2.7.3/data-safety-phase3.txt
 59dbf7838ce9a931c4c5064e1ec0100335764d4956295cee6007813e77801c77  docs/evidence/v2.7.3/dependency-validation.txt
 5d351048b04aa63a809050d345b2e927927ade64c9b8a247da09fd2e36d9d0e0  docs/evidence/v2.7.3/lockfile-version-changes.txt
 ee449153d026fba8fb10d62bf21b7a7d8de00a7fd48907b9543f042bbeccdf48  docs/evidence/v2.7.3/migration-v272-final.txt
@@ -15,6 +16,7 @@ aabb2bc13de11e87011846f888dd33583d5fd2f04f4953a2014004ea075b2862  docs/evidence/
 34f68a697e8ef675ce67c7d91c6f99c67680d1a1fa79bba8cd104b1fce319b8a  docs/evidence/v2.7.3/npm-ls-prod-after.txt
 225455acdc89f8bd46e45c5c69cbba8408ce043e3c77924620d774c20465e560  docs/evidence/v2.7.3/npm-ls-sharp-optional-after.txt
 03bd883f6ce0dcf08c5df444b6d64941611345db81c82d94848eeb12e2009b8d  docs/evidence/v2.7.3/playwright-final.txt
+489fa479a7a48a6be69ef48bac3b643e45a15f14ad3ec4510141d66d7bb2cdec  docs/evidence/v2.7.3/playwright-phase3.txt
 c5867ae54bd416650dbb847d5ec2989110a1abecff66b06430c1a9b1fa57b01e  docs/evidence/v2.7.3/prisma-generate-final.txt
 35e1f73de34aa11344fc9c4c3e034ac8680b18d0e5dce8713742cdb9e2c37dca  docs/evidence/v2.7.3/provider-config-phase2.txt
 648d8fb0a4b8db0a8e22b8776fbf2671b0689d992a834605c474a896f6fe3351  docs/evidence/v2.7.3/provider-smoke-engineering-tests.txt
@@ -22,5 +24,8 @@ c5867ae54bd416650dbb847d5ec2989110a1abecff66b06430c1a9b1fa57b01e  docs/evidence/
 8fa15dc2306d964acbf8c1dea7abeb39a605049d0e347505b704cfaac25e8032  docs/evidence/v2.7.3/provider-smoke-preflight.txt
 69b55908d279809eb88bfd0caa2404bbe1d275d7748b7dc21c3cf5c2062eee72  docs/evidence/v2.7.3/static-validation-final.txt
 51bb56299df5235273d6bf6f7fcddc7b9fb73d15be3c53ab0bd94d101d72b16b  docs/evidence/v2.7.3/static-validation-phase2.txt
+1f3f1f76e61f06b82ed2b1bdce409f4b923f45b391dceb0d2fe52bc10599bf90  docs/evidence/v2.7.3/static-validation-phase3.txt
+31aa7c7c51bb23acce796a0156fc1967d2c3217e0a11e05e0e9338e5ab36682b  docs/evidence/v2.7.3/timer-focused-phase3.txt
 681e862f74b0a2bc6416806c465720c5f40d5dbfe8fe315040a21694976f8718  docs/evidence/v2.7.3/vitest-final.txt
 128cb24fe16aeb82e2a0eec4ce6dbbc2a02c5ed93eaff12619718587b0889328  docs/evidence/v2.7.3/vitest-phase2.txt
+d928e6858ef99a68d68896f17a97ce280c5725a3e144b62ab2a8bc3ad94b81c1  docs/evidence/v2.7.3/vitest-phase3.txt

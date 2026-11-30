@@ -1,0 +1,11 @@
+command=npm test -- --reporter=dot
+result=PASS exit=0
+vitest=4.1.12
+start=2026-11-30T08:17:39+08:00
+test_files=169
+tests=2048
+passed=2048
+failed=0
+duration_seconds=41.15
+development_database_guard=PASS
+note=Includes 12 timer integration tests and 10 timezone tests after the final Phase 3 fixes and deterministic transaction-entry concurrency barrier.

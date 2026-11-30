@@ -274,6 +274,49 @@ export function splitAcrossMidnight(
   return out;
 }
 
+export function splitActiveMinutesAcrossMidnight(
+  startedAtIso: string,
+  activeSeconds: number,
+  minutes: number,
+  timeZone: string = TZ_NAME,
+): DaySplit[] {
+  // 先按真实活跃秒数占比取整，避免总分钟四舍五入后溢出到没有活跃时间的次日。
+  const total = Math.max(0, Math.round(minutes));
+  const activeMs = Math.max(0, Math.round(activeSeconds * 1000));
+  const startInstant = new Date(startedAtIso);
+  if (Number.isNaN(startInstant.getTime())) return [];
+  const startDate = toBusinessDate(startInstant, timeZone);
+  if (total === 0 || activeMs === 0) return [{ date: startDate, minutes: 0 }];
+
+  const startMs = startInstant.getTime();
+  const endMs = startMs + activeMs;
+  const portions: { date: string; ms: number }[] = [];
+  let cursorMs = startMs;
+  while (cursorMs < endMs) {
+    const date = toBusinessDate(new Date(cursorMs), timeZone);
+    const nextMidnightMs = endOfBusinessDay(date, timeZone).getTime();
+    if (nextMidnightMs <= cursorMs) break;
+    const portionEndMs = Math.min(endMs, nextMidnightMs);
+    portions.push({ date, ms: portionEndMs - cursorMs });
+    cursorMs = portionEndMs;
+  }
+  if (portions.length === 0) return [];
+
+  const splits = portions.map((portion) => ({
+    date: portion.date,
+    minutes: Math.floor((total * portion.ms) / activeMs),
+    remainder: (total * portion.ms) % activeMs,
+  }));
+  let remaining = total - splits.reduce((sum, split) => sum + split.minutes, 0);
+  const byRemainder = [...splits].sort(
+    (a, b) => b.remainder - a.remainder || a.date.localeCompare(b.date),
+  );
+  for (let index = 0; remaining > 0; index += 1, remaining -= 1) {
+    byRemainder[index].minutes += 1;
+  }
+  return splits.filter((split) => split.minutes > 0).map(({ date, minutes: value }) => ({ date, minutes: value }));
+}
+
 /** 当前时刻的 ISO 字符串（用于 DTO 序列化）。 */
 export function nowIso(now: Date = new Date()): string {
   return now.toISOString();

@@ -1,0 +1,9 @@
+phase3_base_commit=c7148b83aa815efc6dd5a419ad68993974558f25
+observed_sha256=f98fdda6b53e4deb8da9fc7d66bf8980391a342941dfdf497200e2c7aa1b6aac
+matches_phase2_post_test=true
+dev_db_mtime=2026-11-29T21:26:33+08:00
+full_vitest_start=2026-11-30T08:17:39+08:00
+full_vitest_development_db_guard=PASS
+playwright_database=file:/tmp/ielts-e2e-v272-active/database.sqlite
+playwright_storage=/tmp/ielts-e2e-v272-active/storage
+interpretation=Phase 3 Vitest used temporary test databases. Playwright uses the fixed /tmp E2E database and storage root, not prisma/dev.db. The real development database was not reset, migrated, or deleted.

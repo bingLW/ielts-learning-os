@@ -13,13 +13,11 @@
 
 import { IDLE_GAP_MINUTES, TIMER_MIN_VALID_SECONDS } from '@/lib/constants';
 import { getBusinessTimezone } from '@/lib/businessTime';
-import { splitAcrossMidnight, toBusinessDate } from '@/lib/date';
+import { splitActiveMinutesAcrossMidnight, toBusinessDate } from '@/lib/date';
 import { clampCountRatio, sessionNet } from '@/lib/domain/duration';
 import { prisma } from '@/lib/prisma';
 import type { Prisma } from '@prisma/client';
 import type { TerminatedReason, TimerStatus } from '@/lib/types';
-
-const MS_PER_MINUTE = 60_000;
 
 /** 计时状态 DTO（可序列化）。 */
 export interface TimerStateDto {
@@ -67,6 +65,7 @@ export function toTimerState(task: {
 export async function startTimer(
   taskId: string,
   expectedVersion: number,
+  now = new Date(),
 ): Promise<{ ok: true; state: TimerStateDto } | TimerServiceFailure> {
   const task = await prisma.planTask.findUnique({ where: { id: taskId } });
   if (!task) return { ok: false, code: 'NOT_FOUND', error: '任务不存在或已被删除' };
@@ -83,7 +82,6 @@ export async function startTimer(
     };
   }
 
-  const now = new Date();
   const updated = await prisma.planTask.updateMany({
     where: { id: taskId, timerVersion: expectedVersion },
     data: {
@@ -112,10 +110,11 @@ export async function startTimer(
 export async function touchTimer(
   taskId: string,
   expectedVersion: number,
+  now = new Date(),
 ): Promise<{ ok: true; timerVersion: number } | TimerServiceFailure> {
   const updated = await prisma.planTask.updateMany({
     where: { id: taskId, timerStatus: 'RUNNING', timerVersion: expectedVersion },
-    data: { timerLastActiveAt: new Date() },
+    data: { timerLastActiveAt: now },
   });
   if (updated.count === 0) {
     return { ok: false, code: 'CONFLICT', error: '计时器已停止或版本已变化' };
@@ -153,14 +152,21 @@ export async function closeRunningSession(
   taskId: string,
   expectedVersion: number,
   terminatedReason: TerminatedReason = 'PAUSED',
+  now = new Date(),
 ): Promise<CloseSessionResult> {
   const timeZone = await getBusinessTimezone();
   try {
     return await prisma.$transaction((tx) =>
-      closeRunningSessionInTransaction(tx, taskId, expectedVersion, terminatedReason, timeZone),
+      closeRunningSessionInTransaction(tx, taskId, expectedVersion, terminatedReason, timeZone, now),
     );
   } catch (error) {
-    if (error instanceof TimerConflictError) {
+    const code = (error as { code?: unknown } | null)?.code;
+    if (
+      error instanceof TimerConflictError
+      || code === 'P2002'
+      || code === 'P2028'
+      || code === 'P2034'
+    ) {
       return { ok: false, code: 'CONFLICT', error: '计时器已被其他页面修改，请刷新后重试' };
     }
     throw error;
@@ -198,8 +204,10 @@ export async function closeRunningSessionInTransaction(
   const startedAt = task.timerStartedAt ?? now;
   const elapsedSeconds = Math.round(Math.max(0, now.getTime() - startedAt.getTime()) / 1000);
   const lastActive = task.timerLastActiveAt ?? startedAt;
-  const gapMinutes = Math.max(0, Math.round((now.getTime() - lastActive.getTime()) / MS_PER_MINUTE));
+  const idleGapSeconds = Math.max(0, Math.round((now.getTime() - lastActive.getTime()) / 1000));
+  const gapMinutes = Math.round(idleGapSeconds / 60);
   const idleMinutes = gapMinutes > IDLE_GAP_MINUTES ? gapMinutes : 0;
+  const activeSeconds = idleMinutes > 0 ? Math.max(0, elapsedSeconds - idleGapSeconds) : elapsedSeconds;
   const rawActiveMinutes = Math.max(0, Math.round(elapsedSeconds / 60) - idleMinutes);
   const net = sessionNet({
     activeMinutes: rawActiveMinutes,
@@ -230,7 +238,9 @@ export async function closeRunningSessionInTransaction(
 
   let sessionId: string | null = null;
   if (!isTooShort) {
-    const splits = splitAcrossMidnight(startedAt.toISOString(), net.netMinutes, timeZone);
+    const splits = splitActiveMinutesAcrossMidnight(
+      startedAt.toISOString(), activeSeconds, net.netMinutes, timeZone,
+    );
     const fromDate = splits[0]?.date ?? toBusinessDate(startedAt, timeZone);
     const session = await tx.studySession.create({
       data: {

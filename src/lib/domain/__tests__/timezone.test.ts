@@ -4,6 +4,7 @@ import {
   endOfBusinessDay,
   formatBusinessDateTime,
   isValidTimeZone,
+  splitActiveMinutesAcrossMidnight,
   splitAcrossMidnight,
   toBusinessDate,
   toUtcInstant,
@@ -84,5 +85,26 @@ describe('IANA 业务时区', () => {
     ]);
     expect(spring.reduce((sum, row) => sum + row.minutes, 0)).toBe(60);
     expect(fall.reduce((sum, row) => sum + row.minutes, 0)).toBe(60);
+  });
+
+  it('净时长在跨午夜扣除 idle 后只占用实际活跃分钟', () => {
+    expect(splitActiveMinutesAcrossMidnight('2026-11-29T15:50:00.000Z', 900, 15, 'Asia/Singapore')).toEqual([
+      { date: '2026-11-29', minutes: 10 },
+      { date: '2026-11-30', minutes: 5 },
+    ]);
+    expect(splitActiveMinutesAcrossMidnight('2026-11-29T15:56:30.000Z', 210, 4, 'Asia/Singapore')).toEqual([
+      { date: '2026-11-29', minutes: 4 },
+    ]);
+    expect(splitAcrossMidnight('invalid', 15)).toEqual([]);
+    expect(splitActiveMinutesAcrossMidnight('invalid', 900, 15)).toEqual([]);
+  });
+
+  it('DST 全时段按真实经过分钟拆分，春季不补一小时、秋季不扣一小时', () => {
+    expect(splitAcrossMidnight('2026-03-08T05:00:00.000Z', 1380, 'America/New_York'))
+      .toEqual([{ date: '2026-03-08', minutes: 1380 }]);
+    expect(splitAcrossMidnight('2026-11-01T04:00:00.000Z', 1500, 'America/New_York'))
+      .toEqual([{ date: '2026-11-01', minutes: 1500 }]);
+    expect(splitAcrossMidnight('2026-10-31T16:00:00.000Z', 1440, 'Asia/Singapore'))
+      .toEqual([{ date: '2026-11-01', minutes: 1440 }]);
   });
 });

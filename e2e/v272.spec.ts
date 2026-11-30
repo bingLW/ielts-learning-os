@@ -238,6 +238,26 @@ test.describe.serial('v2.7.2 Playwright browser E2E-01–08', () => {
     const activeRow = page.getByTestId(`plan-task-${task.id}`);
     await activeRow.getByRole('button', { name: '开始计时', exact: true }).click();
     await expect(activeRow.getByRole('button', { name: '暂停', exact: true })).toBeVisible();
+    const runningState = await prisma.planTask.findUniqueOrThrow({ where: { id: task.id } });
+    expect(runningState.timerStatus).toBe('RUNNING');
+    expect(runningState.timerStartedAt).not.toBeNull();
+    expect(runningState.timerVersion).toBeGreaterThan(task.timerVersion);
+    await page.reload();
+    await expect(activeRow.getByRole('button', { name: '暂停', exact: true })).toBeVisible();
+    expect(await prisma.planTask.findUniqueOrThrow({ where: { id: task.id } })).toMatchObject({
+      timerStatus: 'RUNNING',
+      timerStartedAt: runningState.timerStartedAt,
+      timerVersion: runningState.timerVersion,
+    });
+    const secondTab = await page.context().newPage();
+    await secondTab.goto('/plan');
+    await expect(secondTab.getByTestId(`plan-task-${task.id}`).getByRole('button', { name: '暂停', exact: true })).toBeVisible();
+    expect(await prisma.planTask.findUniqueOrThrow({ where: { id: task.id } })).toMatchObject({
+      timerStatus: 'RUNNING',
+      timerStartedAt: runningState.timerStartedAt,
+      timerVersion: runningState.timerVersion,
+    });
+    await secondTab.close();
     await page.waitForTimeout(62_000);
     await activeRow.getByRole('button', { name: '暂停', exact: true }).click();
     await expect(page.getByText(/低于有效阈值.*记为误触/)).toBeVisible();
@@ -346,10 +366,10 @@ test.describe.serial('v2.7.2 Playwright browser E2E-01–08', () => {
   test('E2E-07 timezone, midnight, ISO week and DST boundaries with browser attribution', async ({ page }, testInfo) => {
     const prisma = db();
     const realTimerBoundaryCoverage = {
-      status: 'NOT_COVERED',
-      reason: 'timerService uses server new Date() directly; no injectable clock exists, and browser clock mocking cannot drive the server start/end chain.',
+      status: 'SERVICE_INTEGRATION_COVERED_BROWSER_RESTORE_COVERED',
+      reason: 'Cross-midnight, pause/resume, idempotency and DST use injected clocks in timerService.integration.test.ts; browser reload and second-tab restore are covered in E2E-05.',
     };
-    testInfo.annotations.push({ type: 'coverage-gap', description: realTimerBoundaryCoverage.reason });
+    testInfo.annotations.push({ type: 'coverage', description: realTimerBoundaryCoverage.reason });
     await saveSettings(page, 'Asia/Shanghai', 0);
     expect((await prisma.userProfile.findUniqueOrThrow({ where: { id: 1 } })).timezone).toBe('Asia/Shanghai');
     expect(toBusinessDate(new Date('2026-10-31T15:59:00Z'), 'Asia/Shanghai')).toBe('2026-10-31');
