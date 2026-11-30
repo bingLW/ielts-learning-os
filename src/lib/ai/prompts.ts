@@ -253,13 +253,47 @@ function reviewerPrompt(): PromptDefinition {
   };
 }
 
+const DIAG_EVAL_LEVELS = ['Pre-A1', 'A1', 'A2', 'B1', 'B2', 'C1'] as const;
+const DIAG_EVAL_OUTPUT_SCHEMA = {
+  type: 'object',
+  required: ['estimated_level', 'level_range', 'dimensions', 'strengths', 'issues', 'confidence', 'limitations', 'needs_follow_up'],
+  properties: {
+    estimated_level: { type: 'string', enum: DIAG_EVAL_LEVELS },
+    level_range: { type: 'array', minItems: 2, maxItems: 2, items: { type: 'string', enum: DIAG_EVAL_LEVELS } },
+    dimensions: {
+      type: 'array', minItems: 1, maxItems: 8,
+      items: {
+        type: 'object', required: ['criterion', 'score', 'evidence'],
+        properties: {
+          criterion: { type: 'string', minLength: 1, maxLength: 60 },
+          score: { type: 'integer', minimum: 0, maximum: 2 },
+          evidence: { type: 'string', maxLength: 300 },
+          comment: { type: 'string', maxLength: 300 },
+        },
+      },
+    },
+    strengths: { type: 'array', maxItems: 5, items: { type: 'string', minLength: 1, maxLength: 300 } },
+    issues: { type: 'array', maxItems: 5, items: { type: 'string', minLength: 1, maxLength: 300 } },
+    confidence: { type: 'string', enum: ['LOW', 'MEDIUM', 'HIGH'] },
+    limitations: { type: 'string', minLength: 1, maxLength: 400 },
+    needs_follow_up: { type: 'boolean' },
+  },
+};
+
 const DIAG_EVAL_RULES = [
   '你只基于 learner_answer 中可见的证据评分；证据不足时 needs_follow_up=true，并在 limitations 说明缺什么。',
   '不得把结果说成官方 CEFR 认证或 IELTS 分数；estimated_level 只是 AI 辅助估计。',
   '不得根据姓名、国籍、年龄、母语或自述经历推断能力。',
   '评分理由引用作答片段即可，不要求、也不要输出内部思维过程。',
   JSON_ONLY,
-  '输出字段：estimated_level, level_range, dimensions[], strengths[], issues[], confidence, limitations, needs_follow_up。',
+  'level_range 必须是恰好两个 CEFR 等级字符串组成的 JSON 数组，例如 ["A2","B1"]；不得返回 "A2-B1"、"A2–B1" 或其他字符串。',
+  'dimensions 必须是数组；每项包含 criterion（非空字符串）、score（0、1 或 2 的整数）、evidence（字符串），comment 可选。',
+  'evidence 必须是从 learner_answer 原文中逐字复制的连续片段；不得添加省略号、引号、翻译、评论或改写。',
+  'confidence 只能是大写枚举 LOW、MEDIUM、HIGH 之一；estimated_level 和 level_range 只能使用 Pre-A1、A1、A2、B1、B2、C1。',
+  'strengths、issues 必须是非空字符串数组；limitations 必须是非空字符串；needs_follow_up 必须是 JSON 布尔值。',
+  'estimated_level 不得高于维度 score 平均值支持的上限：平均值小于 0.5 为 Pre-A1，小于 1 为 A1，小于 1.5 为 A2，小于 2 为 B1，否则为 B2。',
+  '输出形状示例（占位符必须替换为真实内容，字段类型不得改变）：',
+  '{"estimated_level":"A2","level_range":["A1","A2"],"dimensions":[{"criterion":"任务回应","score":1,"evidence":"从 learner_answer 逐字复制的连续片段","comment":"简短评分说明"}],"strengths":["具体优势"],"issues":["具体问题"],"confidence":"MEDIUM","limitations":"证据与样本限制说明","needs_follow_up":true}',
 ];
 
 function diagRoutingPrompt(): PromptDefinition {
@@ -306,9 +340,7 @@ function diagSpeakingPrompt(): PromptDefinition {
       rubricSummary: 'string',
       learnerAnswer: 'string',
     }),
-    outputSchemaJson: JSON.stringify({
-      required: ['estimated_level', 'dimensions', 'confidence', 'limitations'],
-    }),
+    outputSchemaJson: JSON.stringify(DIAG_EVAL_OUTPUT_SCHEMA),
     testSamplesJson: JSON.stringify([{ label: '样本不足', expect: 'needs_follow_up=true' }]),
   };
 }
@@ -335,9 +367,7 @@ function diagWritingPrompt(): PromptDefinition {
       rubricSummary: 'string',
       learnerAnswer: 'string',
     }),
-    outputSchemaJson: JSON.stringify({
-      required: ['estimated_level', 'dimensions', 'confidence', 'limitations'],
-    }),
+    outputSchemaJson: JSON.stringify(DIAG_EVAL_OUTPUT_SCHEMA),
     testSamplesJson: JSON.stringify([{ label: '短段落', expect: '给出范围与局限' }]),
   };
 }
@@ -350,7 +380,10 @@ function diagErrorPrompt(): PromptDefinition {
     systemTemplate: [
       '你是错误分类员。只根据可见作答片段归类，不得臆测未出现的错误。',
       JSON_ONLY,
-      '输出字段：categories[], evidence[], confidence。',
+      'categories 和 evidence 必须是非空字符串数组；evidence 每项必须从 learner_answer 原文中逐字复制，不得添加省略号或改写。',
+      'confidence 只能是大写枚举 LOW、MEDIUM、HIGH 之一，不能是数字。',
+      '输出形状示例（占位符必须替换为真实内容，字段类型不得改变）：',
+      '{"categories":["主谓一致"],"evidence":["He go to school every day."],"confidence":"HIGH"}',
     ].join('\n'),
     userTemplate: [
       '技能：{{skill}}。',
@@ -358,7 +391,15 @@ function diagErrorPrompt(): PromptDefinition {
       '请输出错误分类 JSON。',
     ].join('\n'),
     inputSchemaJson: JSON.stringify({ skill: 'string', learnerAnswer: 'string' }),
-    outputSchemaJson: JSON.stringify({ required: ['categories', 'evidence', 'confidence'] }),
+    outputSchemaJson: JSON.stringify({
+      type: 'object',
+      required: ['categories', 'evidence', 'confidence'],
+      properties: {
+        categories: { type: 'array', maxItems: 4, items: { type: 'string', minLength: 1, maxLength: 80 } },
+        evidence: { type: 'array', maxItems: 5, items: { type: 'string', minLength: 1, maxLength: 200 } },
+        confidence: { type: 'string', enum: ['LOW', 'MEDIUM', 'HIGH'] },
+      },
+    }),
     testSamplesJson: JSON.stringify([{ label: '无作答', expect: '证据不足' }]),
   };
 }

@@ -59,6 +59,7 @@ export interface EvaluateInput {
   learnerAnswer: string;
   learnerBackground?: string;
   externalAiConsent?: boolean;
+  timeoutMs?: number;
 }
 
 export type EvaluateResult =
@@ -78,6 +79,7 @@ export type EvaluateResult =
     };
 
 const EVAL_KINDS: DiagnosticEvaluatorKind[] = ['diag_speaking', 'diag_writing'];
+const DIAG_EVAL_MAX_OUTPUT_TOKENS = 4096;
 
 export async function evaluateOpenResponse(input: EvaluateInput): Promise<EvaluateResult> {
   const { prisma, kind } = input;
@@ -103,6 +105,8 @@ export async function evaluateOpenResponse(input: EvaluateInput): Promise<Evalua
     prisma,
     promptKind: kind as AiPromptKind,
     temperature: 0.1,
+    maxOutputTokens: DIAG_EVAL_MAX_OUTPUT_TOKENS,
+    timeoutMs: input.timeoutMs,
     logMetadata: { scope: 'diagnostic' },
     meta: {
       mode: 'EXAMINER',

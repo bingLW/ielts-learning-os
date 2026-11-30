@@ -245,9 +245,10 @@ async function main() {
       rubricSummary: WRITING_FIXTURE.rubricSummary,
       learnerAnswer: WRITING_FIXTURE.learnerAnswer,
       externalAiConsent: true,
+      timeoutMs,
     });
     if (!writing.ok) {
-      output('FAIL', { caseId: 'C4', code: writing.code, exitCode: 1 });
+      output('FAIL', { caseId: 'C4', code: writing.code, reason: writing.message, exitCode: 1 });
       process.exitCode = 1;
       return;
     }

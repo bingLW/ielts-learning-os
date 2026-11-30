@@ -33,6 +33,30 @@ describe('提示词模板', () => {
     expect(keys.size).toBe(AI_PROMPT_KINDS.length);
   });
 
+  it('诊断评估提示词明确完整类型、原文证据和等级校准规则', () => {
+    for (const kind of ['diag_writing', 'diag_speaking'] as const) {
+      const definition = PROMPT_DEFINITIONS[kind];
+      const schema = JSON.parse(definition.outputSchemaJson);
+      expect(schema.properties.level_range).toMatchObject({ type: 'array', minItems: 2, maxItems: 2 });
+      expect(schema.properties.dimensions.items.required).toEqual(['criterion', 'score', 'evidence']);
+      expect(schema.properties.dimensions.items.properties.score).toMatchObject({ type: 'integer', minimum: 0, maximum: 2 });
+      expect(schema.properties.confidence.enum).toEqual(['LOW', 'MEDIUM', 'HIGH']);
+      expect(definition.systemTemplate).toContain('逐字复制的连续片段');
+      expect(definition.systemTemplate).toContain('小于 1.5 为 A2');
+      expect(definition.systemTemplate).toContain('"limitations":"证据与样本限制说明"');
+    }
+  });
+
+  it('语法诊断提示词明确数组、原文证据与置信度枚举', () => {
+    const definition = PROMPT_DEFINITIONS.diag_error;
+    const schema = JSON.parse(definition.outputSchemaJson);
+    expect(schema.properties.categories.type).toBe('array');
+    expect(schema.properties.evidence.type).toBe('array');
+    expect(schema.properties.confidence.enum).toEqual(['LOW', 'MEDIUM', 'HIGH']);
+    expect(definition.systemTemplate).toContain('不能是数字');
+    expect(definition.systemTemplate).toContain('"confidence":"HIGH"');
+  });
+
   it('渲染后不残留未替换变量，且包含最小上下文', () => {
     const { system, user } = renderPrompt('hint', meta);
     expect(system).not.toContain('{{');
