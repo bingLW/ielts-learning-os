@@ -1,8 +1,10 @@
+5abe6209773b95ed7cf761eb600bb20238661ebfb0eebef9a173ba8c99bdc38c  docs/evidence/v2.7.3/backup-restore-phase4.txt
 d8545449c365ee2db05d19a737ed4de8c3723d269e0ae363645d721bc3babdd8  docs/evidence/v2.7.3/backup-scripts-final.txt
 405a4d392ac37db00511a0ada308145b804a4b9332f7f8274087bc3200e6d146  docs/evidence/v2.7.3/build-final.txt
 8ba17442b6253af55b808609a5c53c581cc1cdea78de38a503a0c920f910eec5  docs/evidence/v2.7.3/data-safety-phase1.txt
 272eb739b0808c0f586fe185dc9d587b8ea742ad0dc2c74f2a04a2c021845b83  docs/evidence/v2.7.3/data-safety-phase2.txt
 96a0c897337f7ceb8927118ee2c8d43cbfa65a2a8bfabffb31f69e07b3d793d8  docs/evidence/v2.7.3/data-safety-phase3.txt
+89613af5de285e9679cd0cce44a8501657508a2ebe6c857acd856eeaed097e37  docs/evidence/v2.7.3/database-rebuild-phase4.txt
 59dbf7838ce9a931c4c5064e1ec0100335764d4956295cee6007813e77801c77  docs/evidence/v2.7.3/dependency-validation.txt
 5d351048b04aa63a809050d345b2e927927ade64c9b8a247da09fd2e36d9d0e0  docs/evidence/v2.7.3/lockfile-version-changes.txt
 ee449153d026fba8fb10d62bf21b7a7d8de00a7fd48907b9543f042bbeccdf48  docs/evidence/v2.7.3/migration-v272-final.txt
