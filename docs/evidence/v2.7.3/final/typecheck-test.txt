@@ -1,0 +1,4 @@
+
+> ielts-learning-os@2.7.3 typecheck:test
+> tsc -p tsconfig.test.json --noEmit
+

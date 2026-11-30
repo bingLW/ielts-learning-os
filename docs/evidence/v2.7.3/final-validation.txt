@@ -1,0 +1,74 @@
+# v2.7.3 固定提交最终验证
+
+started_at=2026-11-30T10:14:16+08:00
+finished_at=2026-11-30T10:25:53+08:00
+fixed_code_commit=158635889d0153584e509fef2db6c2c176922215
+documentation_commit=158635889d0153584e509fef2db6c2c176922215
+overall=PASS
+failed_commands=none
+
+## Commands
+command=npm ci
+result=npm-ci exit=PASS duration_seconds=9
+command=npm audit --omit=dev --json
+result=npm-audit-prod exit=PASS duration_seconds=2
+command=npm audit --json
+result=npm-audit-full exit=PASS duration_seconds=1
+command=npm run typecheck
+result=typecheck exit=PASS duration_seconds=2
+command=npm run typecheck:test
+result=typecheck-test exit=PASS duration_seconds=11
+command=npm run typecheck:e2e
+result=typecheck-e2e exit=PASS duration_seconds=4
+command=npm run lint
+result=lint exit=PASS duration_seconds=7
+command=npm test
+result=vitest exit=PASS duration_seconds=62
+command=npm run test:e2e
+result=e2e-scripts exit=PASS duration_seconds=5
+command=npm run test:provider:smoke:safety
+result=provider-smoke-safety exit=PASS duration_seconds=1
+command=npm run test:provider:smoke:fixtures
+result=provider-smoke-fixtures exit=PASS duration_seconds=0
+command=npm run test:provider:smoke:harness
+result=provider-smoke-harness exit=PASS duration_seconds=4
+command=npm run test:backup
+result=backup exit=PASS duration_seconds=62
+command=npm run test:migration:v272
+result=migration exit=PASS duration_seconds=1
+command=npm run build
+result=build exit=PASS duration_seconds=26
+command=npm run test:e2e:playwright
+result=playwright exit=PASS duration_seconds=499
+command=env -u AI_PROVIDER_API_KEY -u OPENAI_API_KEY -u AI_PROVIDER_BASE_URL -u AI_PROVIDER_MODEL -u AI_SMOKE_OPT_IN -u AI_SMOKE_CONSENT npm run test:provider:smoke
+result=provider-preflight exit=PASS duration_seconds=0
+
+## Structured Results
+production_audit={"info":0,"low":0,"moderate":0,"high":0,"critical":0,"total":0}
+full_audit={"info":0,"low":0,"moderate":0,"high":0,"critical":0,"total":0}
+vitest={"files":"169 passed (169)","tests":"2048 passed (2048)"}
+playwright={"startTime":"2026-11-30T02:17:34.481Z","durationMs":497551.968,"expected":10,"unexpected":0,"skipped":0,"flaky":0}
+real_provider_preflight=> ielts-learning-os@2.7.3 test:provider:smoke
+> tsx scripts/provider-smoke.mts
+
+{"status":"NOT_RUN","fixtureVersion":"synthetic-v273-1","reason":"未显式设置 AI_SMOKE_OPT_IN=1","exitCode":0}
+real_provider=NOT_RUN
+gate_c=NOT_RUN
+overall_release=NOT READY FOR FIRST USE
+
+## Data Safety
+development_database_before_sha256=ff81ed4ede7bbdef352f761fec36eb1dd0c275ef76cae4c829f7cca473ad8d12
+development_database_after_sha256=ff81ed4ede7bbdef352f761fec36eb1dd0c275ef76cae4c829f7cca473ad8d12
+development_database_unchanged=true
+storage_tree_before_sha256=2c5afdb420b573b11bb686097a87e2e4a1bf3b985ca5847bbfef7a17e419ef55
+storage_tree_after_sha256=2c5afdb420b573b11bb686097a87e2e4a1bf3b985ca5847bbfef7a17e419ef55
+storage_tree_unchanged=true
+vitest_database=temporary SQLite created by createTestDb
+playwright_database=/tmp/ielts-e2e-v272-active/database.sqlite
+playwright_storage=/tmp/ielts-e2e-v272-active/storage
+
+## Notes
+真实 Provider preflight 显式移除凭据与 opt-in，确保本轮不向第三方发送请求；工程测试与本地 HTTP 桩不替代真实 Provider 验收。
+完整命令输出保存在 docs/evidence/v2.7.3/final/；审计 JSON、npm ci、Playwright 与总结论文档已复制到 docs/evidence/v2.7.3。
+
+final_release_code_matches_fixed_validation_commit=true

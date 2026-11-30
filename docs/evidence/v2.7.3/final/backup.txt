@@ -1,0 +1,133 @@
+
+> ielts-learning-os@2.7.3 test:backup
+> node --test scripts/__tests__/backup-bundle.test.mjs && vitest run src/lib/__tests__/backupRestore.integration.test.ts
+
+TAP version 13
+# Subtest: 所有迁移脚本的 checksum-only 模式不读/写数据库
+ok 1 - 所有迁移脚本的 checksum-only 模式不读/写数据库
+  ---
+  duration_ms: 611.481958
+  type: 'test'
+  ...
+# Subtest: 本地附件路径规范化拒绝绝对路径、URI 与穿越，并忽略外部 URL
+ok 2 - 本地附件路径规范化拒绝绝对路径、URI 与穿越，并忽略外部 URL
+  ---
+  duration_ms: 0.434792
+  type: 'test'
+  ...
+# Subtest: createBundle 在 uploads 缺失时失败且不发布产物
+ok 3 - createBundle 在 uploads 缺失时失败且不发布产物
+  ---
+  duration_ms: 664.521917
+  type: 'test'
+  ...
+# Subtest: 合法空 uploads 被明确记录并能恢复到空目录
+ok 4 - 合法空 uploads 被明确记录并能恢复到空目录
+  ---
+  duration_ms: 3113.285292
+  type: 'test'
+  ...
+# Subtest: createBundle 拒绝数据库引用但 uploads 中缺失的文件
+ok 5 - createBundle 拒绝数据库引用但 uploads 中缺失的文件
+  ---
+  duration_ms: 1333.013875
+  type: 'test'
+  ...
+# Subtest: createBundle 拒绝业务引用大小不一致
+ok 6 - createBundle 拒绝业务引用大小不一致
+  ---
+  duration_ms: 1365.704625
+  type: 'test'
+  ...
+# Subtest: createBundle 拒绝业务引用 sha256 不符
+ok 7 - createBundle 拒绝业务引用 sha256 不符
+  ---
+  duration_ms: 1326.569375
+  type: 'test'
+  ...
+# Subtest: 六类业务引用、外部 URL 与孤儿报告可共存
+ok 8 - 六类业务引用、外部 URL 与孤儿报告可共存
+  ---
+  duration_ms: 3156.604458
+  type: 'test'
+  ...
+# Subtest: createBundle 在缺少必需表 AudioAsset 时失败
+ok 9 - createBundle 在缺少必需表 AudioAsset 时失败
+  ---
+  duration_ms: 1313.754125
+  type: 'test'
+  ...
+# Subtest: createBundle 在缺少必需表 RecordingAsset 时失败
+ok 10 - createBundle 在缺少必需表 RecordingAsset 时失败
+  ---
+  duration_ms: 1281.885208
+  type: 'test'
+  ...
+# Subtest: createBundle 在缺少必需表 DiagnosticAsset 时失败
+ok 11 - createBundle 在缺少必需表 DiagnosticAsset 时失败
+  ---
+  duration_ms: 1337.234166
+  type: 'test'
+  ...
+# Subtest: createBundle 在缺少必需表 MaterialAsset 时失败
+ok 12 - createBundle 在缺少必需表 MaterialAsset 时失败
+  ---
+  duration_ms: 1303.518041
+  type: 'test'
+  ...
+# Subtest: createBundle 在缺少必需表 EvidenceAttachment 时失败
+ok 13 - createBundle 在缺少必需表 EvidenceAttachment 时失败
+  ---
+  duration_ms: 1292.121458
+  type: 'test'
+  ...
+# Subtest: createBundle 在缺少必需表 LearningOutput 时失败
+ok 14 - createBundle 在缺少必需表 LearningOutput 时失败
+  ---
+  duration_ms: 1369.214625
+  type: 'test'
+  ...
+# Subtest: createBundle 在必需附件路径列缺失时失败
+ok 15 - createBundle 在必需附件路径列缺失时失败
+  ---
+  duration_ms: 1321.091917
+  type: 'test'
+  ...
+# Subtest: createBundle 在迁移账本缺行时拒绝发布
+ok 16 - createBundle 在迁移账本缺行时拒绝发布
+  ---
+  duration_ms: 1421.377875
+  type: 'test'
+  ...
+# Subtest: createBundle 拒绝非空但不是 sha256 的业务 checksum
+ok 17 - createBundle 拒绝非空但不是 sha256 的业务 checksum
+  ---
+  duration_ms: 1352.281291
+  type: 'test'
+  ...
+# Subtest: createBundle 拒绝格式合法但非权威的 AppMigration checksum
+ok 18 - createBundle 拒绝格式合法但非权威的 AppMigration checksum
+  ---
+  duration_ms: 1270.548959
+  type: 'test'
+  ...
+1..18
+# tests 18
+# suites 0
+# pass 18
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 24923.973958
+
+[1m[30m[46m RUN [49m[39m[22m [36mv4.1.12 [39m[90m/Users/bing/ielts-learning-os[39m
+
+ [32m✓[39m src/lib/__tests__/backupRestore.integration.test.ts [2m([22m[2m1 test[22m[2m)[22m[33m 36126[2mms[22m[39m
+     [33m[2m✓[22m[39m 在 /tmp 全 schema 真库上完成备份、恢复、安全拒绝与显式回滚 [33m 36125[2mms[22m[39m
+
+[2m Test Files [22m [1m[32m1 passed[39m[22m[90m (1)[39m
+[2m      Tests [22m [1m[32m1 passed[39m[22m[90m (1)[39m
+[2m   Start at [22m 10:16:29
+[2m   Duration [22m 36.33s[2m (transform 4ms, setup 0ms, import 9ms, tests 36.13s, environment 0ms)[22m
+

@@ -1,0 +1,34 @@
+command=npm ci
+result=npm-ci exit=PASS duration_seconds=9
+command=npm audit --omit=dev --json
+result=npm-audit-prod exit=PASS duration_seconds=2
+command=npm audit --json
+result=npm-audit-full exit=PASS duration_seconds=1
+command=npm run typecheck
+result=typecheck exit=PASS duration_seconds=2
+command=npm run typecheck:test
+result=typecheck-test exit=PASS duration_seconds=11
+command=npm run typecheck:e2e
+result=typecheck-e2e exit=PASS duration_seconds=4
+command=npm run lint
+result=lint exit=PASS duration_seconds=7
+command=npm test
+result=vitest exit=PASS duration_seconds=62
+command=npm run test:e2e
+result=e2e-scripts exit=PASS duration_seconds=5
+command=npm run test:provider:smoke:safety
+result=provider-smoke-safety exit=PASS duration_seconds=1
+command=npm run test:provider:smoke:fixtures
+result=provider-smoke-fixtures exit=PASS duration_seconds=0
+command=npm run test:provider:smoke:harness
+result=provider-smoke-harness exit=PASS duration_seconds=4
+command=npm run test:backup
+result=backup exit=PASS duration_seconds=62
+command=npm run test:migration:v272
+result=migration exit=PASS duration_seconds=1
+command=npm run build
+result=build exit=PASS duration_seconds=26
+command=npm run test:e2e:playwright
+result=playwright exit=PASS duration_seconds=499
+command=env -u AI_PROVIDER_API_KEY -u OPENAI_API_KEY -u AI_PROVIDER_BASE_URL -u AI_PROVIDER_MODEL -u AI_SMOKE_OPT_IN -u AI_SMOKE_CONSENT npm run test:provider:smoke
+result=provider-preflight exit=PASS duration_seconds=0

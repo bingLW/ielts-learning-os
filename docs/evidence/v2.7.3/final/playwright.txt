@@ -1,0 +1,21 @@
+
+> ielts-learning-os@2.7.3 test:e2e:playwright
+> playwright test
+
+
+Running 10 tests using 1 worker
+
+  ✓   1 e2e/v272.spec.ts:55:7 › v2.7.3 Playwright browser E2E-01–10 › E2E-01 empty install, static seed, homepage and first-use wizard (4.1s)
+  ✓   2 e2e/v272.spec.ts:96:7 › v2.7.3 Playwright browser E2E-01–10 › E2E-02 diagnosis gate blocks formal planning but maintenance remains recordable (4.9s)
+  ✓   3 e2e/v272.spec.ts:128:7 › v2.7.3 Playwright browser E2E-01–10 › E2E-03 real UI four-skill diagnosis, evidence, baseline, low-confidence retest and history (10.5s)
+  ✓   4 e2e/v272.spec.ts:193:7 › v2.7.3 Playwright browser E2E-01–10 › E2E-04 draft budgets 30/60/90, preview, exactly-once confirmation, idempotency and history (2.8s)
+  ✓   5 e2e/v272.spec.ts:247:7 › v2.7.3 Playwright browser E2E-01–10 › E2E-05 real timer, result, original evidence, mistake/review and correct Dashboard/weekly totals (7.4m)
+  ✓   6 e2e/v272.spec.ts:346:7 › v2.7.3 Playwright browser E2E-01–10 › E2E-06 carryover PROMOTE DEMOTE BACKLOG ABANDON and duplicate confirmation (2.1s)
+  ✓   7 e2e/v272.spec.ts:381:7 › v2.7.3 Playwright browser E2E-01–10 › E2E-07 timezone, midnight, ISO week and DST boundaries with browser attribution (4.8s)
+  ✓   8 e2e/v272.spec.ts:435:7 › v2.7.3 Playwright browser E2E-01–10 › E2E-08 provider failures, invalid AI, upload rejection/failure, conflicts, transaction rollback and duplicate submit (4.1s)
+  ✓   9 e2e/v272.spec.ts:604:7 › v2.7.3 Playwright browser E2E-01–10 › E2E-09 due delayed retest completion and persisted weekly review (4.1s)
+  ✓  10 e2e/v272.spec.ts:665:7 › v2.7.3 Playwright browser E2E-01–10 › E2E-10 zero-minute budget and configured rest day create no tasks (1.7s)
+
+  Slow test file: e2e/v272.spec.ts (8.0m)
+  Consider running tests from slow files in parallel. See: https://playwright.dev/docs/test-parallel
+  10 passed (8.3m)

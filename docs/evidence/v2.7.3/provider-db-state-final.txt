@@ -1,0 +1,9 @@
+date=2026-11-30T10:25:53+08:00
+database=/Users/bing/ielts-learning-os/prisma/dev.db
+command=sqlite3 prisma/dev.db "SELECT 'AIProviderCredential=' || COUNT(*) FROM AIProviderCredential; SELECT 'AIEngineSetting=' || COUNT(*) FROM AIEngineSetting; SELECT 'latest_migration=' || MAX(version) FROM AppMigration; PRAGMA integrity_check; PRAGMA foreign_key_check;"
+AIProviderCredential=0
+AIEngineSetting=0
+latest_migration=v2.7.2
+ok
+real_provider=NOT_CONFIGURED
+real_provider_smoke=NOT_RUN

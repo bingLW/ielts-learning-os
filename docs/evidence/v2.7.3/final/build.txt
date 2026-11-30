@@ -1,0 +1,98 @@
+
+> ielts-learning-os@2.7.3 build
+> next build
+
+   ▲ Next.js 15.5.29
+   - Environments: .env
+
+   Creating an optimized production build ...
+ ✓ Compiled successfully in 5.4s
+   Linting and checking validity of types ...
+   Collecting page data ...
+   Generating static pages (0/3) ...
+ ✓ Generating static pages (3/3)
+   Finalizing page optimization ...
+   Collecting build traces ...
+
+Route (app)                                 Size  First Load JS
+┌ ƒ /                                      177 B         106 kB
+├ ○ /_not-found                            182 B         103 kB
+├ ƒ /ai-coach                            5.94 kB         126 kB
+├ ƒ /ai-coach/[id]                       7.72 kB         127 kB
+├ ƒ /ai-coach/admin                      6.97 kB         113 kB
+├ ƒ /ai-coach/review                       177 B         106 kB
+├ ƒ /ai-coach/usage                        176 B         106 kB
+├ ƒ /analytics                             182 B         103 kB
+├ ƒ /api/audio/[id]                        182 B         103 kB
+├ ƒ /api/export/[kind]                     182 B         103 kB
+├ ƒ /api/export/domain/[kind]              182 B         103 kB
+├ ƒ /api/materials/[id]/tick               182 B         103 kB
+├ ƒ /api/recordings/[id]                   182 B         103 kB
+├ ƒ /api/upload-audio                      182 B         103 kB
+├ ƒ /api/upload-material                   182 B         103 kB
+├ ƒ /api/upload-recording                  182 B         103 kB
+├ ƒ /coach                               6.83 kB         127 kB
+├ ƒ /cycle                               10.4 kB         130 kB
+├ ƒ /diagnosis                           8.83 kB         129 kB
+├ ƒ /diagnostics                            6 kB         112 kB
+├ ƒ /diagnostics/[id]                    7.69 kB         114 kB
+├ ƒ /diagnostics/report/[id]             7.59 kB         113 kB
+├ ƒ /evidence                            11.7 kB         131 kB
+├ ƒ /exercises/[setId]                   4.06 kB         124 kB
+├ ƒ /first-use                           34.4 kB         154 kB
+├ ƒ /general                             8.63 kB         128 kB
+├ ƒ /grammar                             5.23 kB         130 kB
+├ ƒ /grammar/[id]                        6.07 kB         131 kB
+├ ƒ /ielts                                 12 kB         246 kB
+├ ƒ /library                             7.14 kB         127 kB
+├ ƒ /listening                            4.2 kB         121 kB
+├ ƒ /materials                           4.75 kB         124 kB
+├ ƒ /materials/[id]                      7.63 kB         114 kB
+├ ƒ /materials/[id]/analysis              6.6 kB         126 kB
+├ ƒ /materials/[id]/exercises             6.8 kB         127 kB
+├ ƒ /materials/[id]/processing           7.09 kB         127 kB
+├ ƒ /materials/[id]/read                 4.14 kB         124 kB
+├ ƒ /materials/[id]/source               4.89 kB         125 kB
+├ ƒ /materials/[id]/vocabulary           6.36 kB         112 kB
+├ ƒ /materials/failed                    5.05 kB         111 kB
+├ ƒ /materials/import                    7.98 kB         110 kB
+├ ƒ /mediated                            9.12 kB         129 kB
+├ ƒ /mistakes                            8.72 kB         128 kB
+├ ƒ /plan                                12.8 kB         133 kB
+├ ƒ /planner                               177 B         106 kB
+├ ƒ /planner/budget                      5.22 kB         125 kB
+├ ƒ /planner/build                       4.97 kB         125 kB
+├ ƒ /planner/candidates                  1.43 kB         107 kB
+├ ƒ /planner/evidence                      176 B         106 kB
+├ ƒ /planner/explain/[versionId]           176 B         106 kB
+├ ƒ /planner/history                     1.68 kB         108 kB
+├ ƒ /planner/readiness                   2.54 kB         122 kB
+├ ƒ /planner/replan                      3.96 kB         110 kB
+├ ƒ /profile                             5.63 kB         122 kB
+├ ƒ /records                             4.43 kB         131 kB
+├ ƒ /records/[id]                        1.27 kB         128 kB
+├ ƒ /resources                           7.46 kB         127 kB
+├ ƒ /retest                              6.21 kB         126 kB
+├ ƒ /review                              6.34 kB         126 kB
+├ ƒ /sentences                           9.38 kB         129 kB
+├ ƒ /settings                            7.39 kB         127 kB
+├ ƒ /speaking                            3.84 kB         120 kB
+├ ƒ /stages                              10.1 kB         130 kB
+├ ƒ /vocabulary                            177 B         106 kB
+├ ƒ /vocabulary/analytics                  182 B         103 kB
+├ ƒ /vocabulary/connection               2.68 kB         105 kB
+├ ƒ /vocabulary/legacy                   10.2 kB         130 kB
+├ ƒ /vocabulary/library                  5.42 kB         111 kB
+├ ƒ /vocabulary/sync                     6.13 kB         122 kB
+├ ƒ /vocabulary/today                    4.22 kB         110 kB
+├ ƒ /vocabulary/words/[id]               3.41 kB         123 kB
+└ ƒ /weekly                              23.3 kB         257 kB
++ First Load JS shared by all             103 kB
+  ├ chunks/1255-d8a1861c775d9bcc.js      46.3 kB
+  ├ chunks/4bd1b696-100b9d70ed4e49c1.js  54.2 kB
+  └ other shared chunks (total)          1.94 kB
+
+
+○  (Static)   prerendered as static content
+ƒ  (Dynamic)  server-rendered on demand
+

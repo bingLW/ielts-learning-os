@@ -1,0 +1,4 @@
+
+> ielts-learning-os@2.7.3 lint
+> eslint . --max-warnings=0
+

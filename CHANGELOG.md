@@ -33,6 +33,7 @@
 - Playwright 扩展为 E2E-01–10，覆盖复测/周复盘、0 分钟预算/休息日、音频元数据失败回滚和重复 key 回归断言。
 - 最终全量 Vitest 169 文件 / 2048 用例通过；Playwright 10/10 通过，无 skipped、flaky 或 pageerror。
 - 新增发布报告、Gate A–H 检查单、首次使用 Runbook、运维指南与固定提交证据。
+- 包版本与 lockfile 统一为 `2.7.3`，`dev` / `start` 仅绑定 `127.0.0.1`；Provider 冒烟测试在写入前拒绝含学习/活动数据的隔离库。
 - 总体保持 **NOT READY FOR FIRST USE**：真实 Provider 未验收，且尚未批准 Offline Limited Mode。
 
 ## v2.7.2 — 2026-11-29（首次使用收尾；NOT READY FOR FIRST USE）

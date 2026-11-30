@@ -1,0 +1,302 @@
+
+> ielts-learning-os@2.7.3 test
+> vitest run
+
+
+[1m[30m[46m RUN [49m[39m[22m [36mv4.1.12 [39m[90m/Users/bing/ielts-learning-os[39m
+
+ [32m✓[39m src/lib/domain/__tests__/taskPriority.test.ts [2m([22m[2m54 tests[22m[2m)[22m[32m 43[2mms[22m[39m
+ [32m✓[39m src/lib/services/__tests__/candidateSources.test.ts [2m([22m[2m25 tests[22m[2m)[22m[32m 112[2mms[22m[39m
+ [32m✓[39m src/lib/queries/__tests__/plannerQueries.test.ts [2m([22m[2m33 tests[22m[2m)[22m[32m 195[2mms[22m[39m
+ [32m✓[39m src/lib/services/__tests__/readiness.integration.test.ts [2m([22m[2m15 tests[22m[2m)[22m[33m 889[2mms[22m[39m
+ [32m✓[39m src/lib/domain/__tests__/tracks.test.ts [2m([22m[2m46 tests[22m[2m)[22m[32m 12[2mms[22m[39m
+[90mstdout[2m | src/lib/actions/__tests__/diagnostics.integration.test.ts[2m > [22m[2mP0-6 诊断录音统一音频安全入口[2m > [22m[2mAttempt/Asset 事务失败时回滚数据库并清理本次物理文件
+[22m[39mprisma:error 
+Invalid `tx.diagnosticAsset.create()` invocation in
+/Users/bing/ielts-learning-os/src/lib/diagnostic/service.ts:653:34
+
+  650   },
+  651 });
+  652 if (storedAudio && validatedAudio) {
+→ 653   await tx.diagnosticAsset.create(
+Foreign key constraint violated on the foreign key
+
+ [32m✓[39m src/lib/actions/__tests__/diagnostics.integration.test.ts [2m([22m[2m11 tests[22m[2m)[22m[33m 1053[2mms[22m[39m
+     [33m[2m✓[22m[39m 完成多时段诊断、报告、计划确认、补测与删除 [33m 565[2mms[22m[39m
+ [32m✓[39m src/lib/services/__tests__/planningSnapshot.integration.test.ts [2m([22m[2m21 tests[22m[2m)[22m[33m 1362[2mms[22m[39m
+     [33m[2m✓[22m[39m 真实 coverageRatio 进入缺口，缺失保持 null，基线变化产生新 hash [33m 322[2mms[22m[39m
+ [32m✓[39m src/lib/domain/__tests__/stageGate.test.ts [2m([22m[2m31 tests[22m[2m)[22m[32m 12[2mms[22m[39m
+ [32m✓[39m src/lib/domain/__tests__/adaptivePlan.test.ts [2m([22m[2m40 tests[22m[2m)[22m[32m 29[2mms[22m[39m
+ [32m✓[39m src/lib/materials/__tests__/analysis.integration.test.ts [2m([22m[2m17 tests[22m[2m)[22m[33m 1671[2mms[22m[39m
+ [32m✓[39m src/lib/materials/__tests__/vocabSync.integration.test.ts [2m([22m[2m17 tests[22m[2m)[22m[33m 1975[2mms[22m[39m
+ [32m✓[39m src/lib/services/__tests__/planBuild.integration.test.ts [2m([22m[2m13 tests[22m[2m)[22m[33m 1992[2mms[22m[39m
+ [32m✓[39m src/lib/__tests__/ac/replanPreview.test.ts [2m([22m[2m18 tests[22m[2m)[22m[33m 2546[2mms[22m[39m
+     [33m[2m✓[22m[39m 重排预览绑定已确认基线，基线变化或无基线时拒绝确认 [33m 357[2mms[22m[39m
+ [32m✓[39m src/lib/materials/__tests__/pipeline.integration.test.ts [2m([22m[2m16 tests[22m[2m)[22m[33m 1318[2mms[22m[39m
+ [32m✓[39m src/lib/domain/__tests__/taskCandidate.test.ts [2m([22m[2m32 tests[22m[2m)[22m[32m 21[2mms[22m[39m
+ [32m✓[39m src/lib/domain/__tests__/weakness.test.ts [2m([22m[2m25 tests[22m[2m)[22m[32m 26[2mms[22m[39m
+[90mstdout[2m | src/lib/services/__tests__/fileDeletionRetry.integration.test.ts[2m > [22m[2m材料文件删除失败与重试[2m > [22m[2m重试队列预写失败时业务行和文件均保留
+[22m[39mprisma:error 
+Invalid `tx.fileDeletionRetry.upsert()` invocation in
+/Users/bing/ielts-learning-os/src/lib/services/fileDeletionRetry.ts:71:30
+
+  68   subjectId: string,
+  69   relativePath: string,
+  70 ): Promise<void> {
+→ 71   await tx.fileDeletionRetry.upsert(
+Foreign key constraint violated on the foreign key
+
+[90mstdout[2m | src/lib/services/__tests__/fileDeletionRetry.integration.test.ts[2m > [22m[2m上传事务失败补偿[2m > [22m[2m回滚后清理失败会登记重试，且不产生 LearningMaterial 行
+[22m[39mprisma:error 
+Invalid `tx.learningMaterial.create()` invocation in
+/Users/bing/ielts-learning-os/src/lib/materials/upload.ts:253:33
+
+  250 
+  251 try {
+  252   await prisma.$transaction(async (tx) => {
+→ 253     await tx.learningMaterial.create(
+Foreign key constraint violated on the foreign key
+
+ [32m✓[39m src/lib/services/__tests__/fileDeletionRetry.integration.test.ts [2m([22m[2m15 tests[22m[2m)[22m[33m 979[2mms[22m[39m
+ [32m✓[39m src/lib/actions/__tests__/audioSafety.integration.test.ts [2m([22m[2m14 tests[22m[2m)[22m[33m 577[2mms[22m[39m
+ [32m✓[39m src/lib/materials/__tests__/materialPack.integration.test.ts [2m([22m[2m9 tests[22m[2m)[22m[33m 2295[2mms[22m[39m
+     [33m[2m✓[22m[39m draft 状态下 planTask 数量不变；确认后只对 selected 条目建任务并回写 planTaskId [33m 318[2mms[22m[39m
+     [33m[2m✓[22m[39m 多日期任一日超支整批回滚；预算恢复后确认，每日恰有一个 MANUAL_ADJUST 版本 [33m 468[2mms[22m[39m
+ [32m✓[39m src/lib/services/__tests__/firstUse.integration.test.ts [2m([22m[2m20 tests[22m[2m)[22m[33m 1280[2mms[22m[39m
+     [33m[2m✓[22m[39m 暂定报告必须补测；FINAL 报告经用户确认后才进入计划预览 [33m 427[2mms[22m[39m
+ [32m✓[39m src/lib/services/__tests__/planningChain.integration.test.ts [2m([22m[2m13 tests[22m[2m)[22m[33m 350[2mms[22m[39m
+ [32m✓[39m src/lib/domain/__tests__/skillGap.test.ts [2m([22m[2m70 tests[22m[2m)[22m[32m 138[2mms[22m[39m
+ [32m✓[39m src/lib/domain/__tests__/review.edge.test.ts [2m([22m[2m32 tests[22m[2m)[22m[32m 12[2mms[22m[39m
+ [32m✓[39m src/lib/materials/__tests__/analyzeStage.integration.test.ts [2m([22m[2m8 tests[22m[2m)[22m[33m 781[2mms[22m[39m
+ [32m✓[39m src/lib/domain/__tests__/plan.test.ts [2m([22m[2m27 tests[22m[2m)[22m[32m 58[2mms[22m[39m
+ [32m✓[39m src/lib/domain/__tests__/weekly.test.ts [2m([22m[2m26 tests[22m[2m)[22m[32m 8[2mms[22m[39m
+ [32m✓[39m src/lib/domain/__tests__/allocation.test.ts [2m([22m[2m43 tests[22m[2m)[22m[32m 24[2mms[22m[39m
+ [32m✓[39m src/lib/actions/__tests__/diagnosticProposal.integration.test.ts [2m([22m[2m8 tests[22m[2m)[22m[33m 1900[2mms[22m[39m
+     [33m[2m✓[22m[39m 预览零写正式计划，保留编辑字段，只排提案与到期复习/复测，跨日不重复生成完整任务 [33m 327[2mms[22m[39m
+     [33m[2m✓[22m[39m 确认事务写入正式计划并激活草案，标题、理由、证据引用与总分钟保持可审计 [33m 308[2mms[22m[39m
+     [33m[2m✓[22m[39m 首次确认未明确同意时不得激活 S0，明确同意后才写计划并激活阶段 [33m 438[2mms[22m[39m
+ [32m✓[39m src/lib/materials/__tests__/generating.integration.test.ts [2m([22m[2m10 tests[22m[2m)[22m[33m 743[2mms[22m[39m
+ [32m✓[39m src/lib/domain/__tests__/replan.test.ts [2m([22m[2m15 tests[22m[2m)[22m[32m 14[2mms[22m[39m
+ [32m✓[39m src/lib/materials/__tests__/chunk.test.ts [2m([22m[2m19 tests[22m[2m)[22m[32m 15[2mms[22m[39m
+ [32m✓[39m src/lib/materials/__tests__/exerciseAttempt.integration.test.ts [2m([22m[2m11 tests[22m[2m)[22m[33m 1525[2mms[22m[39m
+ [32m✓[39m src/lib/services/__tests__/carryoverApply.integration.test.ts [2m([22m[2m8 tests[22m[2m)[22m[33m 429[2mms[22m[39m
+ [32m✓[39m src/lib/services/__tests__/diagnosticGate.integration.test.ts [2m([22m[2m17 tests[22m[2m)[22m[33m 1331[2mms[22m[39m
+ [32m✓[39m src/lib/diagnostic/__tests__/planProposal.test.ts [2m([22m[2m69 tests[22m[2m)[22m[32m 30[2mms[22m[39m
+ [32m✓[39m src/lib/domain/__tests__/lemmaNormalize.test.ts [2m([22m[2m49 tests[22m[2m)[22m[32m 21[2mms[22m[39m
+ [32m✓[39m src/lib/actions/__tests__/tutor.integration.test.ts [2m([22m[2m4 tests[22m[2m)[22m[33m 516[2mms[22m[39m
+ [32m✓[39m src/lib/domain/__tests__/readiness.test.ts [2m([22m[2m18 tests[22m[2m)[22m[32m 16[2mms[22m[39m
+ [32m✓[39m src/lib/domain/__tests__/taskProposal.test.ts [2m([22m[2m21 tests[22m[2m)[22m[32m 23[2mms[22m[39m
+[90mstdout[2m | src/lib/__tests__/ac/carryoverConfirm.test.ts[2m > [22m[2mv2.7.1 阶段 C：GENERATE carryover action[2m > [22m[2m第二条新任务插入失败 → carryover、新任务与版本头全部回滚
+[22m[39mprisma:error 
+Invalid `tx.planTask.createManyAndReturn()` invocation in
+/Users/bing/ielts-learning-os/src/lib/services/planWrite.ts:269:36
+
+  266 const sortBase = (maxSort._max.sortOrder ?? -1) + 1;
+  267 const idempotencyKey = dayInputs.find((input) => input.idempotencyKey)?.idempotencyKey;
+  268 const audit = ORIGIN_AUDIT[dayInputs[0].origin];
+→ 269 const rows = await tx.planTask.createManyAndReturn(
+Foreign key constraint violated on the foreign key
+
+[90mstderr[2m | src/lib/__tests__/ac/carryoverConfirm.test.ts[2m > [22m[2mv2.7.1 阶段 C：GENERATE carryover action[2m > [22m[2m第二条新任务插入失败 → carryover、新任务与版本头全部回滚
+[22m[39m计划确认失败 { name: [32m'PrismaClientKnownRequestError'[39m }
+
+ [32m✓[39m src/lib/domain/__tests__/budgetResolve.test.ts [2m([22m[2m15 tests[22m[2m)[22m[32m 63[2mms[22m[39m
+ [32m✓[39m src/lib/services/__tests__/audioStorage.test.ts [2m([22m[2m19 tests[22m[2m)[22m[32m 102[2mms[22m[39m
+ [32m✓[39m src/lib/domain/__tests__/planningSnapshot.test.ts [2m([22m[2m27 tests[22m[2m)[22m[32m 14[2mms[22m[39m
+ [32m✓[39m src/lib/__tests__/ac/carryoverConfirm.test.ts [2m([22m[2m9 tests[22m[2m)[22m[33m 1833[2mms[22m[39m
+     [33m[2m✓[22m[39m 同一 token 并发确认只写一次，滚存次数只加一次 [33m 307[2mms[22m[39m
+ [32m✓[39m src/lib/services/__tests__/planWrite.integration.test.ts [2m([22m[2m8 tests[22m[2m)[22m[32m 240[2mms[22m[39m
+ [32m✓[39m src/lib/domain/__tests__/color.edge.test.ts [2m([22m[2m23 tests[22m[2m)[22m[32m 15[2mms[22m[39m
+ [32m✓[39m src/lib/domain/__tests__/duration.test.ts [2m([22m[2m24 tests[22m[2m)[22m[32m 49[2mms[22m[39m
+ [32m✓[39m src/lib/materials/__tests__/injection.test.ts [2m([22m[2m19 tests[22m[2m)[22m[32m 14[2mms[22m[39m
+ [32m✓[39m src/components/planner/__tests__/readiness.render.test.tsx [2m([22m[2m10 tests[22m[2m)[22m[32m 108[2mms[22m[39m
+ [32m✓[39m src/lib/materials/__tests__/exerciseCheck.test.ts [2m([22m[2m17 tests[22m[2m)[22m[32m 27[2mms[22m[39m
+ [32m✓[39m src/lib/diagnostic/__tests__/routing.test.ts [2m([22m[2m23 tests[22m[2m)[22m[32m 22[2mms[22m[39m
+ [32m✓[39m src/lib/ai/__tests__/orchestrator.safety.integration.test.ts [2m([22m[2m12 tests[22m[2m)[22m[33m 523[2mms[22m[39m
+ [32m✓[39m src/lib/__tests__/ac/aiRejection.test.ts [2m([22m[2m8 tests[22m[2m)[22m[33m 655[2mms[22m[39m
+ [32m✓[39m src/lib/domain/__tests__/completion.test.ts [2m([22m[2m21 tests[22m[2m)[22m[32m 9[2mms[22m[39m
+ [32m✓[39m src/lib/domain/__tests__/cycle.test.ts [2m([22m[2m26 tests[22m[2m)[22m[32m 12[2mms[22m[39m
+ [32m✓[39m src/lib/domain/__tests__/sentence.test.ts [2m([22m[2m22 tests[22m[2m)[22m[32m 21[2mms[22m[39m
+ [32m✓[39m src/lib/domain/__tests__/carryover.test.ts [2m([22m[2m12 tests[22m[2m)[22m[32m 23[2mms[22m[39m
+ [32m✓[39m src/lib/__tests__/mappingTableKeyClosure.test.ts [2m([22m[2m11 tests[22m[2m)[22m[32m 10[2mms[22m[39m
+ [32m✓[39m src/lib/materials/__tests__/docx.test.ts [2m([22m[2m16 tests[22m[2m)[22m[32m 15[2mms[22m[39m
+ [32m✓[39m src/lib/materials/__tests__/readerView.integration.test.ts [2m([22m[2m5 tests[22m[2m)[22m[33m 477[2mms[22m[39m
+ [32m✓[39m src/lib/services/__tests__/timerService.integration.test.ts [2m([22m[2m12 tests[22m[2m)[22m[32m 246[2mms[22m[39m
+[90mstdout[2m | src/lib/services/__tests__/diagnosticAudioDeletionRetry.integration.test.ts[2m > [22m[2m诊断音频删除失败与重试[2m > [22m[2m队列预写失败时会话、资产与音频均保留
+[22m[39mprisma:error 
+Invalid `tx.fileDeletionRetry.upsert()` invocation in
+/Users/bing/ielts-learning-os/src/lib/services/fileDeletionRetry.ts:71:30
+
+  68   subjectId: string,
+  69   relativePath: string,
+  70 ): Promise<void> {
+→ 71   await tx.fileDeletionRetry.upsert(
+Foreign key constraint violated on the foreign key
+
+ [32m✓[39m src/lib/diagnostic/__tests__/planBudget.test.ts [2m([22m[2m8 tests[22m[2m)[22m[32m 19[2mms[22m[39m
+ [32m✓[39m src/lib/services/__tests__/diagnosticAudioDeletionRetry.integration.test.ts [2m([22m[2m11 tests[22m[2m)[22m[33m 324[2mms[22m[39m
+ [32m✓[39m src/lib/domain/__tests__/evidence.test.ts [2m([22m[2m21 tests[22m[2m)[22m[32m 17[2mms[22m[39m
+ [32m✓[39m src/lib/domain/__tests__/materialExerciseGate.test.ts [2m([22m[2m17 tests[22m[2m)[22m[32m 12[2mms[22m[39m
+ [32m✓[39m src/lib/domain/__tests__/adaptivePlan.v27.test.ts [2m([22m[2m9 tests[22m[2m)[22m[32m 12[2mms[22m[39m
+ [32m✓[39m src/lib/services/__tests__/planMaintenance.integration.test.ts [2m([22m[2m7 tests[22m[2m)[22m[33m 393[2mms[22m[39m
+ [32m✓[39m src/lib/materials/__tests__/pdf.test.ts [2m([22m[2m11 tests[22m[2m)[22m[33m 1257[2mms[22m[39m
+     [33m[2m✓[22m[39m 手写 PDF 能被 pdfjs 打开并取出准确文本 [33m 1219[2mms[22m[39m
+ [32m✓[39m src/lib/materials/__tests__/materialDeletion.integration.test.ts [2m([22m[2m2 tests[22m[2m)[22m[32m 83[2mms[22m[39m
+ [32m✓[39m src/lib/__tests__/ac/readiness.test.ts [2m([22m[2m10 tests[22m[2m)[22m[33m 504[2mms[22m[39m
+ [32m✓[39m src/lib/__tests__/ac/weeklyConfig.test.ts [2m([22m[2m3 tests[22m[2m)[22m[33m 356[2mms[22m[39m
+ [32m✓[39m src/lib/services/__tests__/storageSecurity.test.ts [2m([22m[2m9 tests[22m[2m)[22m[32m 24[2mms[22m[39m
+ [32m✓[39m src/lib/domain/__tests__/materialVocabSync.test.ts [2m([22m[2m13 tests[22m[2m)[22m[32m 9[2mms[22m[39m
+ [32m✓[39m src/lib/__tests__/ac/planConfirm.test.ts [2m([22m[2m6 tests[22m[2m)[22m[33m 1615[2mms[22m[39m
+     [33m[2m✓[22m[39m 已保存草稿绑定预算与快照身份，未绑定草稿的旧预览不能静默复用 [33m 496[2mms[22m[39m
+     [33m[2m✓[22m[39m 草稿候选优先级提升进入重新预览与确认，旧预览令牌失效 [33m 357[2mms[22m[39m
+ [32m✓[39m src/lib/__tests__/byAi.test.ts [2m([22m[2m3 tests[22m[2m)[22m[33m 322[2mms[22m[39m
+ [32m✓[39m src/lib/__tests__/ac/explanationNoRecompute.test.ts [2m([22m[2m3 tests[22m[2m)[22m[32m 205[2mms[22m[39m
+ [32m✓[39m src/lib/__tests__/invariants/exportedFnSelfValidation.test.ts [2m([22m[2m2 tests[22m[2m)[22m[33m 322[2mms[22m[39m
+ [32m✓[39m src/lib/ai/__tests__/provider.test.ts [2m([22m[2m12 tests[22m[2m)[22m[32m 79[2mms[22m[39m
+ [32m✓[39m src/lib/domain/__tests__/accuracy.weighted.test.ts [2m([22m[2m19 tests[22m[2m)[22m[32m 6[2mms[22m[39m
+ [32m✓[39m src/lib/materials/__tests__/stateMachine.test.ts [2m([22m[2m14 tests[22m[2m)[22m[32m 13[2mms[22m[39m
+ [32m✓[39m src/lib/domain/__tests__/retest.test.ts [2m([22m[2m16 tests[22m[2m)[22m[32m 27[2mms[22m[39m
+ [32m✓[39m src/lib/domain/__tests__/weeklyDelta.test.ts [2m([22m[2m8 tests[22m[2m)[22m[32m 15[2mms[22m[39m
+ [32m✓[39m src/lib/ai/__tests__/orchestrator.extract.integration.test.ts [2m([22m[2m4 tests[22m[2m)[22m[33m 317[2mms[22m[39m
+ [32m✓[39m src/lib/domain/__tests__/vocab.test.ts [2m([22m[2m16 tests[22m[2m)[22m[32m 31[2mms[22m[39m
+ [32m✓[39m src/lib/materials/__tests__/sanitizeHtml.test.ts [2m([22m[2m14 tests[22m[2m)[22m[32m 5[2mms[22m[39m
+ [32m✓[39m src/lib/domain/__tests__/suggestion.test.ts [2m([22m[2m12 tests[22m[2m)[22m[32m 5[2mms[22m[39m
+ [32m✓[39m src/components/planner/__tests__/build.render.test.tsx [2m([22m[2m7 tests[22m[2m)[22m[32m 37[2mms[22m[39m
+ [32m✓[39m src/lib/__tests__/invariants/importBoundary.test.ts [2m([22m[2m8 tests[22m[2m)[22m[33m 557[2mms[22m[39m
+     [33m[2m✓[22m[39m components/** 不存在 queries 值导入，也不 import prisma/PrismaClient [33m 476[2mms[22m[39m
+ [32m✓[39m src/lib/materials/__tests__/sourceVerify.test.ts [2m([22m[2m16 tests[22m[2m)[22m[32m 9[2mms[22m[39m
+ [32m✓[39m src/lib/domain/__tests__/library.test.ts [2m([22m[2m13 tests[22m[2m)[22m[32m 15[2mms[22m[39m
+ [32m✓[39m src/lib/materials/__tests__/textParsers.test.ts [2m([22m[2m12 tests[22m[2m)[22m[32m 12[2mms[22m[39m
+ [32m✓[39m src/lib/actions/__tests__/planEntry.integration.test.ts [2m([22m[2m3 tests[22m[2m)[22m[32m 234[2mms[22m[39m
+ [32m✓[39m src/lib/domain/__tests__/vocabSync.test.ts [2m([22m[2m9 tests[22m[2m)[22m[32m 18[2mms[22m[39m
+ [32m✓[39m src/lib/domain/__tests__/planDiff.test.ts [2m([22m[2m8 tests[22m[2m)[22m[32m 8[2mms[22m[39m
+ [32m✓[39m src/lib/materials/__tests__/magicNumber.test.ts [2m([22m[2m12 tests[22m[2m)[22m[32m 25[2mms[22m[39m
+ [32m✓[39m src/lib/domain/__tests__/aggregate.test.ts [2m([22m[2m19 tests[22m[2m)[22m[32m 28[2mms[22m[39m
+ [32m✓[39m src/lib/queries/__tests__/listeningQueries.test.ts [2m([22m[2m3 tests[22m[2m)[22m[32m 39[2mms[22m[39m
+ [32m✓[39m src/lib/domain/__tests__/timezone.test.ts [2m([22m[2m10 tests[22m[2m)[22m[32m 47[2mms[22m[39m
+ [32m✓[39m src/lib/materials/__tests__/zip.test.ts [2m([22m[2m12 tests[22m[2m)[22m[32m 19[2mms[22m[39m
+ [32m✓[39m src/lib/domain/__tests__/review.test.ts [2m([22m[2m15 tests[22m[2m)[22m[32m 13[2mms[22m[39m
+ [32m✓[39m src/components/planner/__tests__/history.render.test.tsx [2m([22m[2m5 tests[22m[2m)[22m[32m 16[2mms[22m[39m
+ [32m✓[39m src/lib/__tests__/ac/aiFallback.test.ts [2m([22m[2m4 tests[22m[2m)[22m[33m 381[2mms[22m[39m
+ [32m✓[39m src/lib/materials/__tests__/limits.test.ts [2m([22m[2m15 tests[22m[2m)[22m[32m 14[2mms[22m[39m
+ [32m✓[39m src/lib/__tests__/ac/recalibrateCycle.test.ts [2m([22m[2m5 tests[22m[2m)[22m[33m 362[2mms[22m[39m
+ [32m✓[39m src/lib/materials/__tests__/paragraphs.test.ts [2m([22m[2m10 tests[22m[2m)[22m[32m 10[2mms[22m[39m
+ [32m✓[39m src/lib/__tests__/invariants/skillGapDimensionFilter.test.ts [2m([22m[2m2 tests[22m[2m)[22m[32m 25[2mms[22m[39m
+ [32m✓[39m src/lib/__tests__/invariants/noCandidateSum.test.ts [2m([22m[2m2 tests[22m[2m)[22m[32m 10[2mms[22m[39m
+ [32m✓[39m src/lib/ai/__tests__/meter.test.ts [2m([22m[2m11 tests[22m[2m)[22m[32m 33[2mms[22m[39m
+ [32m✓[39m src/lib/domain/__tests__/mediatedEvidence.test.ts [2m([22m[2m9 tests[22m[2m)[22m[32m 8[2mms[22m[39m
+ [32m✓[39m src/lib/domain/__tests__/vocabImport.test.ts [2m([22m[2m9 tests[22m[2m)[22m[32m 10[2mms[22m[39m
+ [32m✓[39m src/lib/domain/__tests__/backupArchive.test.ts [2m([22m[2m7 tests[22m[2m)[22m[32m 109[2mms[22m[39m
+ [32m✓[39m src/lib/domain/__tests__/vocabMastery.test.ts [2m([22m[2m10 tests[22m[2m)[22m[32m 5[2mms[22m[39m
+ [32m✓[39m src/lib/__tests__/regression/materialPack.q6.test.ts [2m([22m[2m4 tests[22m[2m)[22m[32m 145[2mms[22m[39m
+ [32m✓[39m src/lib/diagnostic/__tests__/quality.test.ts [2m([22m[2m6 tests[22m[2m)[22m[32m 17[2mms[22m[39m
+ [32m✓[39m src/lib/__tests__/invariants/noDoubleCountSchema.test.ts [2m([22m[2m4 tests[22m[2m)[22m[32m 14[2mms[22m[39m
+ [32m✓[39m src/lib/materials/__tests__/mockQuoteContract.test.ts [2m([22m[2m4 tests[22m[2m)[22m[32m 5[2mms[22m[39m
+ [32m✓[39m src/lib/domain/__tests__/planWriteMap.test.ts [2m([22m[2m5 tests[22m[2m)[22m[32m 11[2mms[22m[39m
+ [32m✓[39m src/lib/__tests__/ac/carryover.test.ts [2m([22m[2m1 test[22m[2m)[22m[32m 152[2mms[22m[39m
+ [32m✓[39m src/lib/domain/__tests__/adaptivePlanGolden.test.ts [2m([22m[2m5 tests[22m[2m)[22m[32m 10[2mms[22m[39m
+ [32m✓[39m src/lib/domain/__tests__/barrier.test.ts [2m([22m[2m9 tests[22m[2m)[22m[32m 10[2mms[22m[39m
+ [32m✓[39m src/lib/services/__tests__/audioPlayback.test.ts [2m([22m[2m4 tests[22m[2m)[22m[32m 91[2mms[22m[39m
+ [32m✓[39m src/lib/domain/__tests__/reviewGate.test.ts [2m([22m[2m7 tests[22m[2m)[22m[32m 5[2mms[22m[39m
+ [32m✓[39m src/lib/ai/__tests__/context.test.ts [2m([22m[2m5 tests[22m[2m)[22m[32m 34[2mms[22m[39m
+ [32m✓[39m src/lib/ai/__tests__/state.test.ts [2m([22m[2m9 tests[22m[2m)[22m[32m 7[2mms[22m[39m
+ [32m✓[39m src/lib/queries/__tests__/plannerCarryoverQueries.test.ts [2m([22m[2m3 tests[22m[2m)[22m[32m 46[2mms[22m[39m
+ [32m✓[39m src/lib/materials/__tests__/html.test.ts [2m([22m[2m5 tests[22m[2m)[22m[32m 12[2mms[22m[39m
+ [32m✓[39m src/lib/domain/__tests__/color.test.ts [2m([22m[2m11 tests[22m[2m)[22m[32m 14[2mms[22m[39m
+ [32m✓[39m src/lib/ai/__tests__/structured.test.ts [2m([22m[2m5 tests[22m[2m)[22m[32m 13[2mms[22m[39m
+ [32m✓[39m src/lib/ai/__tests__/credentials.test.ts [2m([22m[2m8 tests[22m[2m)[22m[32m 7[2mms[22m[39m
+ [32m✓[39m src/lib/domain/__tests__/listening.test.ts [2m([22m[2m16 tests[22m[2m)[22m[32m 8[2mms[22m[39m
+ [32m✓[39m src/lib/domain/__tests__/profile.test.ts [2m([22m[2m8 tests[22m[2m)[22m[32m 12[2mms[22m[39m
+ [32m✓[39m src/lib/actions/__tests__/restorePlanVersion.integration.test.ts [2m([22m[2m4 tests[22m[2m)[22m[32m 165[2mms[22m[39m
+ [32m✓[39m src/components/planner/__tests__/candidates.render.test.tsx [2m([22m[2m3 tests[22m[2m)[22m[32m 33[2mms[22m[39m
+ [32m✓[39m src/lib/domain/__tests__/vocabPolicy.test.ts [2m([22m[2m7 tests[22m[2m)[22m[32m 5[2mms[22m[39m
+ [32m✓[39m src/lib/domain/__tests__/completion.v21.test.ts [2m([22m[2m7 tests[22m[2m)[22m[32m 6[2mms[22m[39m
+ [32m✓[39m src/lib/__tests__/regression/noDoubleWrite.test.ts [2m([22m[2m3 tests[22m[2m)[22m[32m 148[2mms[22m[39m
+ [32m✓[39m src/components/planner/__tests__/explain.render.test.tsx [2m([22m[2m4 tests[22m[2m)[22m[32m 34[2mms[22m[39m
+ [32m✓[39m src/components/planner/__tests__/budget.render.test.tsx [2m([22m[2m4 tests[22m[2m)[22m[32m 39[2mms[22m[39m
+ [32m✓[39m src/lib/domain/__tests__/sourceBadge.test.ts [2m([22m[2m6 tests[22m[2m)[22m[32m 6[2mms[22m[39m
+ [32m✓[39m src/lib/__tests__/invariants/budgetSingleEntry.test.ts [2m([22m[2m2 tests[22m[2m)[22m[32m 23[2mms[22m[39m
+ [32m✓[39m src/lib/ai/__tests__/privacy.test.ts [2m([22m[2m6 tests[22m[2m)[22m[32m 7[2mms[22m[39m
+ [32m✓[39m src/lib/ai/__tests__/config.test.ts [2m([22m[2m5 tests[22m[2m)[22m[32m 6[2mms[22m[39m
+ [32m✓[39m src/lib/materials/__tests__/errorMessages.test.ts [2m([22m[2m10 tests[22m[2m)[22m[32m 5[2mms[22m[39m
+ [32m✓[39m src/lib/domain/__tests__/coach.test.ts [2m([22m[2m7 tests[22m[2m)[22m[32m 6[2mms[22m[39m
+ [32m✓[39m src/lib/ai/__tests__/prompts.test.ts [2m([22m[2m5 tests[22m[2m)[22m[32m 10[2mms[22m[39m
+ [32m✓[39m src/components/planner/explain/__tests__/TaskExplanationCard.test.tsx [2m([22m[2m1 test[22m[2m)[22m[32m 13[2mms[22m[39m
+ [32m✓[39m src/components/planner/__tests__/replan.render.test.tsx [2m([22m[2m4 tests[22m[2m)[22m[32m 40[2mms[22m[39m
+ [32m✓[39m src/lib/services/__tests__/uploadRequest.test.ts [2m([22m[2m4 tests[22m[2m)[22m[32m 51[2mms[22m[39m
+ [32m✓[39m src/lib/domain/__tests__/taskEstimate.test.ts [2m([22m[2m4 tests[22m[2m)[22m[32m 5[2mms[22m[39m
+ [32m✓[39m src/lib/domain/__tests__/vocabRetest.test.ts [2m([22m[2m6 tests[22m[2m)[22m[32m 7[2mms[22m[39m
+ [32m✓[39m src/components/planner/__tests__/evidence.render.test.tsx [2m([22m[2m3 tests[22m[2m)[22m[32m 23[2mms[22m[39m
+ [32m✓[39m src/lib/domain/__tests__/taskSourceLabel.test.ts [2m([22m[2m4 tests[22m[2m)[22m[32m 5[2mms[22m[39m
+ [32m✓[39m src/lib/ai/__tests__/render.test.ts [2m([22m[2m3 tests[22m[2m)[22m[32m 6[2mms[22m[39m
+ [32m✓[39m src/components/planner/__tests__/dashboard.render.test.tsx [2m([22m[2m3 tests[22m[2m)[22m[32m 37[2mms[22m[39m
+ [32m✓[39m src/lib/domain/__tests__/storage.test.ts [2m([22m[2m7 tests[22m[2m)[22m[32m 29[2mms[22m[39m
+ [32m✓[39m src/lib/actions/__tests__/cycleEntry.integration.test.ts [2m([22m[2m2 tests[22m[2m)[22m[32m 170[2mms[22m[39m
+ [32m✓[39m src/lib/actions/__tests__/timezoneSettings.integration.test.ts [2m([22m[2m2 tests[22m[2m)[22m[32m 92[2mms[22m[39m
+ [32m✓[39m src/lib/domain/__tests__/planFusion.test.ts [2m([22m[2m11 tests[22m[2m)[22m[32m 6[2mms[22m[39m
+ [32m✓[39m src/lib/schema/__tests__/settings.test.ts [2m([22m[2m12 tests[22m[2m)[22m[32m 12[2mms[22m[39m
+ [32m✓[39m src/lib/diagnostic/__tests__/ai.test.ts [2m([22m[2m1 test[22m[2m)[22m[32m 6[2mms[22m[39m
+ [32m✓[39m src/components/analytics/FilterBar.render.test.tsx [2m([22m[2m1 test[22m[2m)[22m[32m 20[2mms[22m[39m
+ [32m✓[39m src/lib/domain/__tests__/formatBusinessDateTime.test.ts [2m([22m[2m3 tests[22m[2m)[22m[32m 28[2mms[22m[39m
+ [32m✓[39m src/lib/export/__tests__/domain.test.ts [2m([22m[2m3 tests[22m[2m)[22m[32m 43[2mms[22m[39m
+ [32m✓[39m src/components/charts/LineChartCard.render.test.tsx [2m([22m[2m1 test[22m[2m)[22m[32m 8[2mms[22m[39m
+[90mstdout[2m | src/lib/__tests__/helpers/__tests__/testDb.test.ts[2m > [22m[2mcreateTestDb 夹具[2m > [22m[2mseeded 只写定义型数据，不写计划或证据
+[22m[39m开始写入种子数据…
+
+[90mstdout[2m | src/lib/__tests__/helpers/__tests__/testDb.test.ts[2m > [22m[2mcreateTestDb 夹具[2m > [22m[2mseeded 只写定义型数据，不写计划或证据
+[22m[39m✓ UserProfile（单用户配置 + v2 三目标默认）已就绪
+
+[90mstdout[2m | src/lib/__tests__/helpers/__tests__/testDb.test.ts[2m > [22m[2mcreateTestDb 夹具[2m > [22m[2mseeded 只写定义型数据，不写计划或证据
+[22m[39m✓ Stage 4 个阶段 + 28 条验收项已就绪
+
+[90mstdout[2m | src/lib/__tests__/helpers/__tests__/testDb.test.ts[2m > [22m[2mcreateTestDb 夹具[2m > [22m[2mseeded 只写定义型数据，不写计划或证据
+[22m[39m✓ Resource 8 类初始资源已就绪（新增 8，更新 0）
+
+[90mstdout[2m | src/lib/__tests__/helpers/__tests__/testDb.test.ts[2m > [22m[2mcreateTestDb 夹具[2m > [22m[2mseeded 只写定义型数据，不写计划或证据
+[22m[39m✓ SkillAllocationProfile 初始化完成（新增 4 档）
+
+[90mstdout[2m | src/lib/__tests__/helpers/__tests__/testDb.test.ts[2m > [22m[2mcreateTestDb 夹具[2m > [22m[2mseeded 只写定义型数据，不写计划或证据
+[22m[39m✓ LearningGoal 三条目标已初始化（新增 3 个）
+
+ [32m✓[39m src/lib/__tests__/install-v272.test.ts [2m([22m[2m4 tests[22m[2m)[22m[33m 6890[2mms[22m[39m
+     [33m[2m✓[22m[39m 在隔离空库建立定义数据、完整账本和首次使用状态，不生成学习记录 [33m 3774[2mms[22m[39m
+     [33m[2m✓[22m[39m 拒绝 PostgreSQL、路径不一致、非空库和缺少显式确认的本地重建 [33m 2319[2mms[22m[39m
+     [33m[2m✓[22m[39m 拒绝把真实开发库当作新库目标 [33m 383[2mms[22m[39m
+     [33m[2m✓[22m[39m 本地重建拒绝 dev.db 符号链接，保留链接和原目标且不产生归档 [33m 414[2mms[22m[39m
+[90mstdout[2m | src/lib/__tests__/helpers/__tests__/testDb.test.ts[2m > [22m[2mcreateTestDb 夹具[2m > [22m[2mseeded 只写定义型数据，不写计划或证据
+[22m[39m✓ Stage.profileCode 回填完成（更新 4 条）
+
+[90mstdout[2m | src/lib/__tests__/helpers/__tests__/testDb.test.ts[2m > [22m[2mcreateTestDb 夹具[2m > [22m[2mseeded 只写定义型数据，不写计划或证据
+[22m[39m✓ PlanTask 属性（track/skill）回填完成（更新 0 条）
+
+[90mstdout[2m | src/lib/__tests__/helpers/__tests__/testDb.test.ts[2m > [22m[2mcreateTestDb 夹具[2m > [22m[2mseeded 只写定义型数据，不写计划或证据
+[22m[39m✓ GoalMilestone 里程碑骨架完成（新增 10 个）
+
+[90mstdout[2m | src/lib/__tests__/helpers/__tests__/testDb.test.ts[2m > [22m[2mcreateTestDb 夹具[2m > [22m[2mseeded 只写定义型数据，不写计划或证据
+[22m[39m✓ VocabularySource(MATERIAL) 已创建
+
+[90mstdout[2m | src/lib/__tests__/helpers/__tests__/testDb.test.ts[2m > [22m[2mcreateTestDb 夹具[2m > [22m[2mseeded 只写定义型数据，不写计划或证据
+[22m[39m完成。注意：本 seed 不写入任何学习记录/错题/词汇假数据。
+
+ [32m✓[39m src/lib/__tests__/install-v271.test.ts [2m([22m[2m2 tests[22m[2m)[22m[33m 3947[2mms[22m[39m
+     [33m[2m✓[22m[39m 空库建立 schema、只写定义数据并登记完整迁移账本 [33m 3346[2mms[22m[39m
+     [33m[2m✓[22m[39m 拒绝覆盖已有数据库和真实 dev.db [33m 600[2mms[22m[39m
+ [32m✓[39m src/lib/__tests__/helpers/__tests__/testDb.test.ts [2m([22m[2m4 tests[22m[2m)[22m[33m 6019[2mms[22m[39m
+     [33m[2m✓[22m[39m 默认从 schema 创建空库，不继承真实学习数据 [33m 1684[2mms[22m[39m
+     [33m[2m✓[22m[39m seeded 只写定义型数据，不写计划或证据 [33m 1633[2mms[22m[39m
+     [33m[2m✓[22m[39m 连续两次建库使用不同路径 [33m 1868[2mms[22m[39m
+     [33m[2m✓[22m[39m cleanup 删除临时库文件 [33m 831[2mms[22m[39m
+ [32m✓[39m src/lib/ai/__tests__/migration-v271.test.ts [2m([22m[2m2 tests[22m[2m)[22m[33m 9677[2mms[22m[39m
+     [33m[2m✓[22m[39m 保留其他 agent 的 tombstone 内容并幂等追加预算预占列 [33m 9592[2mms[22m[39m
+ [32m✓[39m src/lib/services/__tests__/audioMigration.test.ts [2m([22m[2m3 tests[22m[2m)[22m[33m 14282[2mms[22m[39m
+     [33m[2m✓[22m[39m dry-run 零写入；正式执行自动备份、保留行/旧列，二次执行幂等 [33m 11564[2mms[22m[39m
+     [33m[2m✓[22m[39m 已有新列但定义不正确时在备份/写库前拒绝 [33m 1828[2mms[22m[39m
+     [33m[2m✓[22m[39m 已登记版本 checksum 被改动时拒绝执行且不修改库 [33m 889[2mms[22m[39m
+ [32m✓[39m src/lib/__tests__/backupRestore.integration.test.ts [2m([22m[2m1 test[22m[2m)[22m[33m 38368[2mms[22m[39m
+     [33m[2m✓[22m[39m 在 /tmp 全 schema 真库上完成备份、恢复、安全拒绝与显式回滚 [33m 38366[2mms[22m[39m
+
+[2m Test Files [22m [1m[32m169 passed[39m[22m[90m (169)[39m
+[2m      Tests [22m [1m[32m2048 passed[39m[22m[90m (2048)[39m
+[2m   Start at [22m 10:14:53
+[2m   Duration [22m 61.51s[2m (transform 7.38s, setup 0ms, import 115.03s, tests 119.71s, environment 22ms)[22m
+
