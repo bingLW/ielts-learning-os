@@ -5,6 +5,7 @@ import { createServer } from 'node:http';
 import { join, resolve, dirname } from 'node:path';
 import { test } from 'node:test';
 import { promisify } from 'node:util';
+import { PrismaClient } from '@prisma/client';
 import { fileURLToPath } from 'node:url';
 import { SYNTHETIC_CANDIDATES, WRITING_FIXTURE } from '../fixtures/provider-smoke.mts';
 
@@ -15,6 +16,70 @@ const runSmoke = (env: NodeJS.ProcessEnv) => execFileAsync(
   ['--import', 'tsx', 'scripts/provider-smoke.mts'],
   { cwd: root, env, timeout: 60_000, maxBuffer: 1024 * 1024 },
 );
+
+test('非空隔离库在任何写入和 Provider 请求前被拒绝', { timeout: 90_000 }, async () => {
+  const directory = mkdtempSync('/tmp/ielts-provider-nonempty-');
+  const databasePath = join(directory, 'smoke.sqlite');
+  await execFileAsync(process.execPath, ['--import', 'tsx', 'scripts/install-v272.mts', '--db', databasePath], {
+    cwd: root,
+    env: { ...process.env, DATABASE_URL: `file:${databasePath}` },
+    timeout: 60_000,
+  });
+  const prisma = new PrismaClient({ datasources: { db: { url: `file:${databasePath}` } } });
+  try {
+    await prisma.studySession.create({ data: {
+      startedAt: new Date('2026-01-01T00:00:00Z'),
+      endedAt: new Date('2026-01-01T00:01:00Z'),
+      activeMinutes: 1,
+      terminatedReason: 'COMPLETED',
+      sessionDate: '2026-01-01',
+    } });
+    const stateCounts = async () => ({
+      sessions: await prisma.studySession.count(),
+      settings: await prisma.aIEngineSetting.count(),
+      models: await prisma.aIModelConfig.count(),
+      profiles: await prisma.userProfile.count(),
+      calls: await prisma.aICallLog.count(),
+    });
+    const stateBefore = await stateCounts();
+    let stdout = '';
+    let exitCode = 0;
+    try {
+      const result = await runSmoke({
+        ...process.env,
+        AI_SMOKE_OPT_IN: '1',
+        AI_SMOKE_CONSENT: '1',
+        AI_PROVIDER_API_KEY: 'synthetic-harness-key',
+        AI_PROVIDER_BASE_URL: 'http://127.0.0.1:9/v1',
+        AI_PROVIDER_MODEL: 'synthetic-harness-model',
+        AI_SMOKE_INPUT_PRICE_PER_MTOK: '0',
+        AI_SMOKE_OUTPUT_PRICE_PER_MTOK: '0',
+        DATABASE_URL: `file:${databasePath}`,
+      });
+      stdout = result.stdout;
+    } catch (error) {
+      const failure = error as { code?: number; stdout?: string; stderr?: string; message?: string };
+      exitCode = failure.code ?? -1;
+      stdout = failure.stdout ?? '';
+      assert.match(failure.stderr ?? failure.message ?? '', /^$/);
+    }
+    assert.equal(exitCode, 1, stdout);
+    const report = JSON.parse(stdout.trim().split('\n').at(-1) ?? '{}') as {
+      status: string;
+      reason: string;
+      nonEmptyTables: Array<{ table: string; count: number }>;
+      providerRequests: number;
+    };
+    assert.equal(report.status, 'FAIL');
+    assert.match(report.reason, /全新空库/);
+    assert.deepEqual(report.nonEmptyTables, [{ table: 'StudySession', count: 1 }]);
+    assert.equal(report.providerRequests, 0);
+    assert.deepEqual(await stateCounts(), stateBefore);
+  } finally {
+    await prisma.$disconnect();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
 
 test('本地 HTTP 桩可验证完整 smoke 流程，但结果保持 DEGRADED 且不是真实 Provider 验收', { timeout: 90_000 }, async () => {
   const directory = mkdtempSync('/tmp/ielts-provider-harness-');

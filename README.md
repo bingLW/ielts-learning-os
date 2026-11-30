@@ -104,9 +104,9 @@ node -v    # 应显示 v22.x
 | 2 | `npx prisma generate` | 生成与 CLI 同版本的 Prisma Client |
 | 3 | `DATABASE_URL='file:/tmp/new.db' npm run db:install:v272 -- --db /tmp/new.db` | 只接受系统临时目录下不存在或空的目标库；建立 117 张表、写定义型种子并登记 v2.2–v2.7.2 权威迁移 checksum。脚本拒绝真实 `prisma/dev.db` 与任何非空目标 |
 | 4 | 设置 `.env` 的 `DATABASE_URL="file:/absolute/path/new.db"` | 明确指向刚安装的数据库，不使用模糊默认值 |
-| 5 | `npm run dev` | Next.js 启动；默认端口 3000，可用 `-- -p 3210` 指定端口 |
+| 5 | `npm run dev` | Next.js 启动并绑定 `127.0.0.1`；默认端口 3000，可用 `-- -p 3210` 指定端口 |
 
-已有数据库**不要**用 `db push` 或 `db:reset` 升级。先执行 `bash scripts/backup.sh`，再按 `docs/48-v2.7-migration-guide.md`、`docs/v2.7.2-database-reset-and-install.md` 与 `docs/v2.7.2-launch-checklist.md` 做版本化迁移、校验与恢复演练。
+已有数据库**不要**用 `db push` 或 `db:reset` 升级。先停止应用，按 `docs/v2.7.3-operations-guide.md` 生成并校验数据库 + uploads 完整 bundle，再按 `docs/48-v2.7-migration-guide.md`、`docs/v2.7.2-database-reset-and-install.md` 与 `docs/v2.7.2-launch-checklist.md` 做版本化迁移、校验与恢复演练。
 
 seed 只写「定义型数据」：用户配置、3 条学习目标、4 个阶段、28 条验收项、8 类初始资源及必要的词表/题目定义；**不会**写入学习记录、错题、词汇掌握结果或复习任务。首次打开显示空态是设计，不是 bug。
 
@@ -120,7 +120,7 @@ seed 只写「定义型数据」：用户配置、3 条学习目标、4 个阶�
 | --- | --- |
 | `npm run dev` | 开发服务器（热更新） |
 | `npm run build` | 生产构建；**首次构建请关注第 8 节的已知限制** |
-| `npm run start` | 启动生产构建产物（需先 build） |
+| `npm start` | 启动生产构建产物并绑定 `127.0.0.1`（需先 build） |
 | `npm test` | 全部 Vitest 回归（169 文件 / 2048 用例，含 `/tmp` 备份恢复演练） |
 | `npm run lint` | ESLint 9 flat config；排除 `.next` 与测试报告等生成产物 |
 | `npm run test:watch` | 监听模式 |
@@ -153,10 +153,10 @@ seed 只写「定义型数据」：用户配置、3 条学习目标、4 个阶�
 | 项目 | 说明 |
 | --- | --- |
 | 唯一数据文件 | `prisma/dev.db`（SQLite 单文件，117 张表。历史增量：v2.2 新增 11 张证据域表；v2.3 新增 14 张词汇域表；v2.4 新增 9 张 AI 引擎表；v2.4.1 新增 11 张诊断域表；v2.4.2 新增 1 张 Provider 凭据表；v2.5 新增 9 张听力口语表；v2.7 新增 5 张规划域表；v2.7.2 新增 FirstUseState 与 FileDeletionRetry 2 张表） |
-| 备份 | **不要**直接 `cp` 正在运行的 `dev.db`；用 `bash scripts/backup.sh` 生成一致性快照，详见 **§11 数据备份与恢复** |
-| 恢复 | `bash scripts/restore.sh <备份文件>`，脚本会在覆盖前自动留一份安全网，详见 §11 |
+| 备份 | **不要**直接 `cp` 正在运行的 `dev.db`；停止应用后用 `node scripts/backup-bundle.mjs` 生成数据库 + uploads 完整 bundle，数据库单独快照可用 `bash scripts/backup.sh`，详见 §11 与 `docs/v2.7.3-operations-guide.md` |
+| 恢复 | 完整 bundle 按运维指南先 `prepare` 校验再 `publish` 到隔离目录；`bash scripts/restore.sh <备份文件>` 仅恢复数据库，必须另行恢复对应 uploads 并校验附件引用 |
 | 定时备份 | `scripts/backup-launchd.plist.template`（macOS launchd 模板，只交付模板不自动安装），详见 §11.6 |
-| 迁移到新机器 | 复制仓库 + `prisma/dev.db` + `.env`，然后 `npm i` → `npx prisma generate` 即可，**不要**再跑 `db push`/`db:reset` |
+| 迁移到新机器 | 先停止应用，按 §11 与 `docs/v2.7.3-operations-guide.md` 恢复完整数据库 + uploads bundle，并一并迁移录音、附件及 `.local/ai-credentials.key`；然后 `npm ci` → `npx prisma generate`，**不要**再跑 `db push`/`db:reset` |
 | 导出 | `/settings` 页提供 CSV / JSON 导出；课程域另可导出五类明细（语法单元、错题、词汇、句子、复习任务） |
 | 危险操作 | `db:push` / `db:reset` 脚本已移除；设置页的重置按钮仍为不可逆操作，执行前请先做一次 §11 的备份 |
 
@@ -255,7 +255,7 @@ docker run --rm -v "$PWD":/src:ro -e NEXT_TELEMETRY_DISABLED=1 node:22 \
 
 ## 11. 数据备份与恢复（SQLite 一致性快照）
 
-本节是一套**不依赖 Node/npm** 的方案：`scripts/backup.sh` 与 `scripts/restore.sh` 只调用系统自带的 `/usr/bin/sqlite3`（实测 3.54.0）与 POSIX shell 工具（date / mkdir / mv / rm / wc / tr / basename / dirname），因此**在没有 Node 的终端、`launchd`、`cron` 里都能直接跑**。已用 `env PATH=/usr/bin:/bin /bin/bash scripts/backup.sh` 实测通过（该 PATH 下 `node`、`npm` 均 NOT FOUND）。脚本兼容 macOS 自带 `/bin/bash` 3.2，不使用 bash 4+ 特性。数据库文件仍是唯一的 `prisma/dev.db`（v2.4.1 起 79 张表）。
+本节描述**不依赖 Node/npm 的数据库快照方案**：`scripts/backup.sh` 与 `scripts/restore.sh` 只调用系统自带的 `/usr/bin/sqlite3`（实测 3.54.0）与 POSIX shell 工具（date / mkdir / mv / rm / wc / tr / basename / dirname），因此**在没有 Node 的终端、`launchd`、`cron` 里都能直接跑**。已用 `env PATH=/usr/bin:/bin /bin/bash scripts/backup.sh` 实测通过（该 PATH 下 `node`、`npm` 均 NOT FOUND）。脚本兼容 macOS 自带 `/bin/bash` 3.2，不使用 bash 4+ 特性。数据库文件为 `prisma/dev.db`（当前 117 张表）。**这两个脚本只处理数据库；uploads、录音和附件必须按 `docs/v2.7.3-operations-guide.md` 使用完整 bundle 备份与恢复。**
 
 ### 11.1 为什么不能用 `cp`
 
@@ -263,7 +263,7 @@ docker run --rm -v "$PWD":/src:ro -e NEXT_TELEMETRY_DISABLED=1 node:22 \
 | --- | --- | --- |
 | WAL 模式（`journal_mode=wal`） | 库由 `dev.db` + `dev.db-wal` + `dev.db-shm` 三者共同组成；已提交但尚未 checkpoint 的事务只存在于 `-wal` 里，`cp` 主文件会**静默丢掉最近的写入**，甚至得到打不开的文件 | `sqlite3 .backup` / `VACUUM INTO` 走 SQLite 自身读路径，能看到完整已提交状态 |
 | 回滚日志模式（**本仓库当前 `journal_mode=delete`**） | 虽然当前没有 `-wal`，`cp` 仍只是逐字节搬运：复制期间若应用正在执行跨多条语句的事务、或 `-journal` 尚未清理，拿到的是**中间状态**，无法保证跨语句写入的原子性 | 同上；`.backup` 在源库上持读锁按页复制，产出可直接打开的一致性快照 |
-| 复制时机 | 只能靠「先停服务」碰运气 | 不需要停机，快照与源库后续写入互不影响 |
+| 复制时机 | 只能靠「先停服务」碰运气 | 数据库一致性快照利用 SQLite 读路径；完整数据库 + uploads bundle 仍须停止应用 |
 
 `sqlite3 <db> ".backup '<dest>'"` 底层是 SQLite 官方 `sqlite3_backup_*` API（按页原样复制、不改变 rowid），是本脚本的**首选**。`VACUUM INTO '<dest>'` 是等价的一致性快照方案（需求明确允许），在 `.backup` 失败时自动退化使用，也可用 `IELTS_SNAPSHOT_METHOD=vacuum` 强制指定。**两者都远优于 `cp`。**
 

@@ -1,12 +1,12 @@
 {
   "name": "ielts-learning-os",
-  "version": "1.0.0",
+  "version": "2.7.3",
   "private": true,
   "description": "IELTS Learning OS — 单用户英语学习闭环工作台",
   "scripts": {
-    "dev": "next dev",
+    "dev": "next dev --hostname 127.0.0.1",
     "build": "next build",
-    "start": "next start",
+    "start": "next start --hostname 127.0.0.1",
     "lint": "eslint . --max-warnings=0",
     "test": "vitest run",
     "test:watch": "vitest",

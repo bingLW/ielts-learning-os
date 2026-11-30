@@ -135,6 +135,36 @@ async function main() {
       process.exitCode = 1;
       return;
     }
+    const learningTableCounts = await Promise.all([
+      prisma.planTask.count(),
+      prisma.planVersion.count(),
+      prisma.evidenceRecord.count(),
+      prisma.studySession.count(),
+      prisma.diagnosticAttempt.count(),
+      prisma.placementReport.count(),
+      prisma.vocabWord.count(),
+      prisma.mistake.count(),
+      prisma.reviewTask.count(),
+      prisma.audioAsset.count(),
+      prisma.recordingAsset.count(),
+      prisma.aICallLog.count(),
+    ]);
+    if (learningTableCounts.some((count) => count > 0)) {
+      output('FAIL', {
+        reason: '安全阻断：冒烟测试数据库必须为全新空库；检测到学习或活动数据，未执行任何写入或 Provider 请求',
+        nonEmptyTables: learningTableCounts
+          .map((count, index) => ({ count, table: [
+            'PlanTask', 'PlanVersion', 'EvidenceRecord', 'StudySession', 'DiagnosticAttempt',
+            'PlacementReport', 'VocabWord', 'Mistake', 'ReviewTask', 'AudioAsset',
+            'RecordingAsset', 'AICallLog',
+          ][index] }))
+          .filter((entry) => entry.count > 0),
+        providerRequests,
+        exitCode: 1,
+      });
+      process.exitCode = 1;
+      return;
+    }
     const registry = await ensurePromptRegistry(prisma);
     await prisma.userProfile.upsert({
       where: { id: 1 },

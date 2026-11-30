@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync, linkSync } from 'node:fs';
+import { mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync, linkSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -14,6 +14,16 @@ writeFileSync(isolatedPath, 'isolated');
 const isolated = realpathSync(isolatedPath);
 
 test.after(() => rmSync(directory, { recursive: true, force: true }));
+
+test('发布版本一致且开发/生产服务只绑定回环地址', () => {
+  const manifest = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as { version: string; scripts: Record<string, string> };
+  const lock = JSON.parse(readFileSync(join(root, 'package-lock.json'), 'utf8')) as { version: string; packages: Record<string, { version?: string }> };
+  assert.equal(manifest.version, '2.7.3');
+  assert.equal(lock.version, manifest.version);
+  assert.equal(lock.packages[''].version, manifest.version);
+  assert.equal(manifest.scripts.dev, 'next dev --hostname 127.0.0.1');
+  assert.equal(manifest.scripts.start, 'next start --hostname 127.0.0.1');
+});
 
 function preflight(omit: string[] = [], overrides: NodeJS.ProcessEnv = {}): { status: string; reason: string; exitCode: number } {
   const env = { ...process.env };
