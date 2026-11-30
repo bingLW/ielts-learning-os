@@ -1,5 +1,5 @@
 import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { dirname, resolve } from 'node:path';
 import { expect, type Page, type TestInfo } from '@playwright/test';
 import { PrismaClient } from '@prisma/client';
 import { addDays } from '../src/lib/date';
@@ -13,6 +13,29 @@ export function db(): PrismaClient {
 
 export function log(event: string, data: unknown = {}): void {
   appendFileSync(resolve(resultsDir, 'scenario.log'), `${new Date().toISOString()} ${event} ${JSON.stringify(data)}\n`);
+}
+
+export function captureBrowserDiagnostics(page: Page) {
+  const events: Array<{ kind: string; text: string; url?: string; status?: number }> = [];
+  page.on('pageerror', (error) => events.push({ kind: 'pageerror', text: error.message }));
+  page.on('console', (message) => {
+    if (message.type() === 'error') events.push({ kind: 'console', text: message.text() });
+  });
+  page.on('requestfailed', (request) => events.push({
+    kind: 'requestfailed', text: request.failure()?.errorText ?? 'request failed', url: request.url(),
+  }));
+  page.on('response', (response) => {
+    if (response.status() >= 400) events.push({
+      kind: 'http-error', text: response.statusText(), url: response.url(), status: response.status(),
+    });
+  });
+  return async (testInfo: TestInfo): Promise<void> => {
+    const screenshot = resolve(resultsDir, 'evidence', `${testInfo.title.replace(/[^a-zA-Z0-9_.-]/g, '_')}-screenshot.png`);
+    mkdirSync(dirname(screenshot), { recursive: true });
+    await page.screenshot({ path: screenshot, fullPage: true });
+    testInfo.attach('screenshot', { path: screenshot, contentType: 'image/png' });
+    evidence(testInfo, 'browser-diagnostics', events);
+  };
 }
 
 export function evidence(testInfo: TestInfo, name: string, data: unknown): string {

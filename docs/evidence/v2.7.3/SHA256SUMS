@@ -1,11 +1,13 @@
 5abe6209773b95ed7cf761eb600bb20238661ebfb0eebef9a173ba8c99bdc38c  docs/evidence/v2.7.3/backup-restore-phase4.txt
 d8545449c365ee2db05d19a737ed4de8c3723d269e0ae363645d721bc3babdd8  docs/evidence/v2.7.3/backup-scripts-final.txt
 405a4d392ac37db00511a0ada308145b804a4b9332f7f8274087bc3200e6d146  docs/evidence/v2.7.3/build-final.txt
+1ec545675547c63833faeb4a723d3eaff2ea3a7505db506609231d6b27f28490  docs/evidence/v2.7.3/business-regression-phase5.txt
 8ba17442b6253af55b808609a5c53c581cc1cdea78de38a503a0c920f910eec5  docs/evidence/v2.7.3/data-safety-phase1.txt
 272eb739b0808c0f586fe185dc9d587b8ea742ad0dc2c74f2a04a2c021845b83  docs/evidence/v2.7.3/data-safety-phase2.txt
 96a0c897337f7ceb8927118ee2c8d43cbfa65a2a8bfabffb31f69e07b3d793d8  docs/evidence/v2.7.3/data-safety-phase3.txt
 89613af5de285e9679cd0cce44a8501657508a2ebe6c857acd856eeaed097e37  docs/evidence/v2.7.3/database-rebuild-phase4.txt
 59dbf7838ce9a931c4c5064e1ec0100335764d4956295cee6007813e77801c77  docs/evidence/v2.7.3/dependency-validation.txt
+f4800953159a73dfb1ebdee64dc4eb47700ef35fbe21553f5c8954771e9cbce8  docs/evidence/v2.7.3/e2e-scripts-phase5.txt
 5d351048b04aa63a809050d345b2e927927ade64c9b8a247da09fd2e36d9d0e0  docs/evidence/v2.7.3/lockfile-version-changes.txt
 ee449153d026fba8fb10d62bf21b7a7d8de00a7fd48907b9543f042bbeccdf48  docs/evidence/v2.7.3/migration-v272-final.txt
 e864231809cda8874d0626ab270ecfb090c5aa0a1d71e0ba41ca621c823836fe  docs/evidence/v2.7.3/npm-audit-after.json
@@ -19,6 +21,7 @@ aabb2bc13de11e87011846f888dd33583d5fd2f04f4953a2014004ea075b2862  docs/evidence/
 225455acdc89f8bd46e45c5c69cbba8408ce043e3c77924620d774c20465e560  docs/evidence/v2.7.3/npm-ls-sharp-optional-after.txt
 03bd883f6ce0dcf08c5df444b6d64941611345db81c82d94848eeb12e2009b8d  docs/evidence/v2.7.3/playwright-final.txt
 489fa479a7a48a6be69ef48bac3b643e45a15f14ad3ec4510141d66d7bb2cdec  docs/evidence/v2.7.3/playwright-phase3.txt
+e62a094fc8509efe34119787d818d3e37ff8d71a53bab6ce2742dac167ad371f  docs/evidence/v2.7.3/playwright-phase5.txt
 c5867ae54bd416650dbb847d5ec2989110a1abecff66b06430c1a9b1fa57b01e  docs/evidence/v2.7.3/prisma-generate-final.txt
 35e1f73de34aa11344fc9c4c3e034ac8680b18d0e5dce8713742cdb9e2c37dca  docs/evidence/v2.7.3/provider-config-phase2.txt
 648d8fb0a4b8db0a8e22b8776fbf2671b0689d992a834605c474a896f6fe3351  docs/evidence/v2.7.3/provider-smoke-engineering-tests.txt

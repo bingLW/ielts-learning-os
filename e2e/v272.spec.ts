@@ -1,13 +1,14 @@
 import { randomUUID } from 'node:crypto';
-import { chmodSync, mkdirSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Page, type TestInfo } from '@playwright/test';
 import { businessToday } from '../src/lib/businessTime';
 import { createDiagnosticSession } from '../src/lib/diagnostic/service';
 import { addDays, isoWeek, splitAcrossMidnight, startOfIsoWeek, toBusinessDate, toUtcInstant } from '../src/lib/date';
 import {
   answerCurrentDiagnostic,
   captureAction,
+  captureBrowserDiagnostics,
   completeDiagnosticUi,
   createOverdueCarryoverFixture,
   currentDiagnosticItem,
@@ -26,6 +27,7 @@ import { storageRoot } from './env';
 
 const actionIds: Record<string, string> = {};
 let originalBaselineAnswer = '';
+const browserDiagnostics = new WeakMap<TestInfo, () => Promise<void>>();
 
 function actionData<T>(result: ActionResultLike): T {
   expect(result.ok, result.error).toBe(true);
@@ -40,9 +42,14 @@ async function saveSettings(page: Page, timezone: string, reviewDow = 0): Promis
   await expect(page.getByText('设置已保存', { exact: true })).toBeVisible();
 }
 
-test.describe.serial('v2.7.2 Playwright browser E2E-01–08', () => {
-  test.beforeEach(async ({ page }) => {
-    page.on('pageerror', (error) => console.error('PAGEERROR', error.stack ?? error.message));
+test.describe.serial('v2.7.3 Playwright browser E2E-01–10', () => {
+  test.beforeEach(async ({ page }, testInfo) => {
+    const finalize = captureBrowserDiagnostics(page);
+    browserDiagnostics.set(testInfo, () => finalize(testInfo));
+  });
+
+  test.afterEach(async ({}, testInfo) => {
+    await browserDiagnostics.get(testInfo)?.();
   });
 
   test('E2E-01 empty install, static seed, homepage and first-use wizard', async ({ page }, testInfo) => {
@@ -184,6 +191,10 @@ test.describe.serial('v2.7.2 Playwright browser E2E-01–08', () => {
   });
 
   test('E2E-04 draft budgets 30/60/90, preview, exactly-once confirmation, idempotency and history', async ({ page }, testInfo) => {
+    const duplicateKeyErrors: string[] = [];
+    page.on('console', (message) => {
+      if (message.type() === 'error' && message.text().includes('same key')) duplicateKeyErrors.push(message.text());
+    });
     const prisma = db();
     const asOfDate = await businessToday();
     const baseline = await prisma.placementReport.findFirstOrThrow({ where: { status: 'ACTIVE_BASELINE' } });
@@ -217,6 +228,9 @@ test.describe.serial('v2.7.2 Playwright browser E2E-01–08', () => {
     const afterConfirm = await prisma.planTask.count();
     const written = afterConfirm - beforeConfirm;
     expect(written).toBeGreaterThan(0);
+    expect(await prisma.firstUseState.findUniqueOrThrow({ where: { id: 1 } })).toMatchObject({
+      status: 'COMPLETED', currentStep: 'COMPLETED', completedAt: expect.any(Date),
+    });
     const duplicate = await invokeAction(page, confirm.id, confirm.payload[0]);
     expect(duplicate.ok).toBe(false);
     expect(duplicate.code).toBe('CONFLICT');
@@ -225,7 +239,8 @@ test.describe.serial('v2.7.2 Playwright browser E2E-01–08', () => {
     expect(await prisma.planningSnapshot.count()).toBeGreaterThanOrEqual(2);
     await page.goto('/planner/history');
     await expect(page.getByText(asOfDate, { exact: false }).first()).toBeVisible();
-    evidence(testInfo, 'plan-confirmation', { asOfDate, previews, written, duplicate, confirmAction: confirm.id });
+    expect(duplicateKeyErrors).toEqual([]);
+    evidence(testInfo, 'plan-confirmation', { asOfDate, previews, written, duplicate, confirmAction: confirm.id, duplicateKeyErrors });
     log('E2E-04 passed', { asOfDate, written, tasks: afterConfirm });
   });
 
@@ -499,6 +514,22 @@ test.describe.serial('v2.7.2 Playwright browser E2E-01–08', () => {
     }
     expect(await prisma.audioAsset.count()).toBe(uploadsBefore);
 
+    const filesBeforeMetadataFailure = readdirSync(resolve(storageRoot, 'uploads')).sort();
+    await prisma.$executeRawUnsafe('CREATE TRIGGER e2e_fail_audio_metadata BEFORE INSERT ON "AudioAsset" BEGIN SELECT RAISE(ABORT, \'e2e injected audio metadata failure\'); END');
+    try {
+      const metadataForm = new FormData();
+      metadataForm.append('file', new Blob([wav], { type: 'audio/wav' }), 'metadata-failure.wav');
+      metadataForm.append('meta', JSON.stringify({ title: 'metadata failure E2E audio' }));
+      const metadataFailure = await page.request.post('/api/upload-audio', { multipart: metadataForm, failOnStatusCode: false });
+      expect(metadataFailure.status()).toBe(500);
+      expect((await metadataFailure.json()).ok).toBe(false);
+      expect(await prisma.audioAsset.count()).toBe(uploadsBefore);
+      expect(readdirSync(resolve(storageRoot, 'uploads')).sort()).toEqual(filesBeforeMetadataFailure);
+      evidence(testInfo, 'audio-metadata-rollback', { status: metadataFailure.status(), audioAssetCount: uploadsBefore, physicalFilesUnchanged: true });
+    } finally {
+      await prisma.$executeRawUnsafe('DROP TRIGGER IF EXISTS e2e_fail_audio_metadata');
+    }
+
     const asOfDate = await businessToday();
     const staleDate = addDays(asOfDate, 21);
     const previewInput = { purpose: 'GENERATE', asOfDate: staleDate, horizonDays: 1, budgetOverrideMinutes: 120, allowAi: false };
@@ -568,5 +599,119 @@ test.describe.serial('v2.7.2 Playwright browser E2E-01–08', () => {
       transactionRollback: true,
     });
     log('E2E-08 passed', { providerModes: providerResults, conflictCode: conflict.code, concurrentSuccesses: successful.length, concurrentConflicts: rejectedConfirmations.length });
+  });
+
+  test('E2E-09 due delayed retest completion and persisted weekly review', async ({ page }, testInfo) => {
+    const prisma = db();
+    const asOfDate = await businessToday();
+    const baseline = await prisma.placementReport.findFirstOrThrow({
+      where: { status: 'ACTIVE_BASELINE' },
+      include: { session: { include: { attempts: { include: { evidence: true } } } } },
+    });
+    const baselineEvidence = baseline.session.attempts.find((attempt) => attempt.evidence?.evidenceType === 'BASELINE')?.evidence;
+    if (!baselineEvidence?.outputText) throw new Error('有效基线缺少可复测的原始证据');
+    const schedule = await prisma.retestSchedule.create({
+      data: {
+        parentEvidenceId: baselineEvidence.id,
+        retestType: 'DELAYED',
+        status: 'PENDING',
+        dueDate: asOfDate,
+        estMinutes: 10,
+        idempotencyKey: `e2e-delayed-retest-${baselineEvidence.id}`,
+        note: 'E2E 合成到期复测夹具；用于验证完成复测与证据链，不代表产品自动排期',
+      },
+    });
+
+    await page.goto('/retest');
+    const retestRow = page.locator('section').filter({ hasText: baselineEvidence.outputText.slice(0, 60) }).first();
+    await expect(retestRow).toContainText(`到期 ${asOfDate}`);
+    await retestRow.getByRole('link', { name: '完成复测', exact: true }).click();
+    await expect(page.getByRole('heading', { name: '完成复测：延迟复测（平行材料）', exact: true })).toBeVisible();
+    const retestOutput = 'Delayed E2E retest: I independently explained the library schedule change using two complete sentences without assistance.';
+    await page.locator('#ev-output').fill(retestOutput);
+    await page.locator('#ev-anchor').fill('sentence 1-2');
+    await page.getByRole('button', { name: '保存证据', exact: true }).click();
+    await expect(page).toHaveURL(/\/retest$/);
+    await expect(page.getByText(/已完成 1/)).toBeVisible();
+    const completed = await prisma.retestSchedule.findUniqueOrThrow({ where: { id: schedule.id } });
+    expect(completed).toMatchObject({ status: 'DONE', completedEvidenceId: expect.any(String), completedAt: expect.any(Date) });
+    const retestEvidence = await prisma.evidenceRecord.findUniqueOrThrow({ where: { id: completed.completedEvidenceId! } });
+    expect(retestEvidence).toMatchObject({
+      parentEvidenceId: baselineEvidence.id, chainRootId: baselineEvidence.chainRootId ?? baselineEvidence.id,
+      evidenceType: 'DELAYED_RETEST', assistanceLevel: 'A0', outputText: retestOutput,
+    });
+
+    const week = isoWeek(asOfDate);
+    await page.goto(`/weekly?year=${week.isoYear}&week=${week.isoWeek}`);
+    for (let index = 0; index < 3; index += 1) {
+      await page.locator(`#top3-name-${index}`).fill(`E2E 薄弱点 ${index + 1}`);
+      await page.locator(`#top3-evidence-${index}`).fill(`合成复测样本 ${index + 1}：下周用平行材料复核`);
+    }
+    await page.locator('#weekly-note').fill('E2E 合成周复盘：保持独立作答，并在下周复核三个薄弱点。');
+    await page.getByRole('button', { name: '保存周复盘', exact: true }).click();
+    await expect(page.getByText('周复盘已保存', { exact: true })).toBeVisible();
+    const weekly = await prisma.weeklyReview.findUniqueOrThrow({ where: { isoYear_isoWeek: week } });
+    expect(weekly.isPartial).toBe(true);
+    expect(Object.keys(JSON.parse(weekly.metrics) as Record<string, unknown>)).toHaveLength(13);
+    expect(JSON.parse(weekly.top3Weaknesses)).toHaveLength(3);
+    expect(weekly.reviewNote).toContain('E2E 合成周复盘');
+    evidence(testInfo, 'retest-and-weekly-review', {
+      baselineEvidenceId: baselineEvidence.id, scheduleId: schedule.id, retestEvidenceId: retestEvidence.id,
+      retestStatus: completed.status, weeklyReviewId: weekly.id, week,
+    });
+    log('E2E-09 passed', { scheduleId: schedule.id, retestEvidenceId: retestEvidence.id, weeklyReviewId: weekly.id });
+  });
+
+  test('E2E-10 zero-minute budget and configured rest day create no tasks', async ({ page }, testInfo) => {
+    const prisma = db();
+    await page.goto('/planner/build');
+    const asOfDate = await businessToday();
+    const weekday = new Date(`${asOfDate}T00:00:00Z`).getUTCDay();
+    const restDate = addDays(asOfDate, (7 - weekday) % 7);
+    let zeroDate = '';
+    for (let offset = 1; offset <= 90; offset += 1) {
+      const candidate = addDays(asOfDate, offset);
+      if (new Date(`${candidate}T00:00:00Z`).getUTCDay() === 0) continue;
+      if (await prisma.planTask.count({ where: { planDate: candidate } }) === 0) {
+        zeroDate = candidate;
+        break;
+      }
+    }
+    expect(zeroDate).not.toBe('');
+    const todayTasksBefore = await prisma.planTask.count({ where: { planDate: asOfDate } });
+    const overBudget = await invokeAction(page, actionIds.preview, {
+      purpose: 'GENERATE', asOfDate, horizonDays: 1, budgetOverrideMinutes: 0, allowAi: false,
+    });
+    expect(overBudget.ok).toBe(false);
+    if (!overBudget.ok) expect(overBudget.code).toBe('PRECONDITION');
+    expect(await prisma.planTask.count({ where: { planDate: asOfDate } })).toBe(todayTasksBefore);
+
+    const zero = actionData<{ snapshotId: string; previewToken: string }>(await invokeAction(page, actionIds.preview, {
+      purpose: 'GENERATE', asOfDate: zeroDate, horizonDays: 1, budgetOverrideMinutes: 0, allowAi: false,
+    }));
+    expect(zero.snapshotId).toBeTruthy();
+    expect(await prisma.planTask.count({ where: { planDate: zeroDate } })).toBe(0);
+    expect((await invokeAction(page, actionIds.confirm, {
+      purpose: 'GENERATE', asOfDate: zeroDate, horizonDays: 1, budgetOverrideMinutes: 0, allowAi: false,
+      snapshotId: zero.snapshotId, previewToken: zero.previewToken,
+    })).ok).toBe(true);
+    expect(await prisma.planTask.count({ where: { planDate: zeroDate } })).toBe(0);
+    const rest = actionData<{ snapshotId: string; previewToken: string }>(await invokeAction(page, actionIds.preview, {
+      purpose: 'GENERATE', asOfDate: restDate, horizonDays: 1, allowAi: false,
+    }));
+    expect(rest.snapshotId).toBeTruthy();
+    expect((await invokeAction(page, actionIds.confirm, {
+      purpose: 'GENERATE', asOfDate: restDate, horizonDays: 1, allowAi: false,
+      snapshotId: rest.snapshotId, previewToken: rest.previewToken,
+    })).ok).toBe(true);
+    expect(await prisma.planTask.count({ where: { planDate: restDate } })).toBe(0);
+    await page.goto(`/plan?date=${restDate}`);
+    await expect(page.getByText(`学习计划 · ${restDate}`, { exact: true })).toBeVisible();
+    await expect(page.locator('[data-testid^="plan-task-"]')).toHaveCount(0);
+    evidence(testInfo, 'zero-and-rest-day', {
+      asOfDate, zeroDate, restDate, overBudgetCode: overBudget.ok ? null : overBudget.code,
+      zeroPreview: zero.snapshotId, restPreview: rest.snapshotId, createdTasks: 0,
+    });
+    log('E2E-10 passed', { asOfDate, zeroDate, restDate });
   });
 });

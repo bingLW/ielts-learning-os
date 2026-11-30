@@ -180,8 +180,8 @@ export function DraftActions({
               Backlog {confirmed.carryover.backlogCount} 条，放弃 {confirmed.carryover.abandonedCount} 条。
             </p>
           )}
-          {confirmed.warnings.map((warning) => (
-            <p key={warning} className="mt-0.5">
+          {confirmed.warnings.map((warning, index) => (
+            <p key={`${index}-${warning}`} className="mt-0.5">
               · {warning}
             </p>
           ))}
@@ -197,8 +197,8 @@ export function DraftActions({
             预览：{preview.days.length} 天 · 快照 {preview.snapshotId.slice(0, 8)} · 权重版本{' '}
             {preview.weightsVersion} · {preview.aiNote ?? 'AI 未参与'}
           </p>
-          {preview.warnings.map((warning) => (
-            <p key={warning} className="rounded-md bg-amber-50 px-2 py-1 text-[11px] text-amber-800">
+          {preview.warnings.map((warning, index) => (
+            <p key={`${index}-${warning}`} className="rounded-md bg-amber-50 px-2 py-1 text-[11px] text-amber-800">
               {warning}
             </p>
           ))}

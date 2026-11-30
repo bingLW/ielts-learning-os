@@ -1,0 +1,13 @@
+phase=5
+base_commit=f957a73aeb1671c53651c1d63e5037e2fe665825
+command=npm test -- --reporter=dot
+result=PASS exit=0
+vitest=4.1.12
+start=2026-11-30T08:23:53+08:00
+test_files=169
+tests=2048
+passed=2048
+failed=0
+duration_seconds=40.81
+development_database_guard=PASS
+scope=full unit and integration regression, including diagnostic gate, readiness, carryover, dynamic budget, plan transaction, timer, backup and storage suites

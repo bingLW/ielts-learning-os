@@ -1,0 +1,13 @@
+phase=5
+base_commit=f957a73aeb1671c53651c1d63e5037e2fe665825
+command=npm run test:e2e
+result=PASS exit=0
+e2e_v21_checks=31 passed
+e2e_v22_checks=37 passed
+e2e_v23_checks=40 passed
+tutor_integration_tests=4 passed
+diagnostics_integration_tests=11 passed
+total_passed=123
+failed=0
+isolation=all scripted E2E runs used independent temporary SQLite databases and reported cleanup
+real_development_database_used=false

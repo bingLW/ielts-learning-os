@@ -44,8 +44,8 @@ export function DiffSummary({ diff }: { diff: ReplanDiff }) {
           本次没有可确认的变更：所有任务都保持不变，不会生成空版本。
         </p>
       )}
-      {diff.warnings.map((warning) => (
-        <p key={warning} className="rounded-md bg-amber-50 px-2 py-1 text-[11px] text-amber-800">
+      {diff.warnings.map((warning, index) => (
+        <p key={`${index}-${warning}`} className="rounded-md bg-amber-50 px-2 py-1 text-[11px] text-amber-800">
           {warning}
         </p>
       ))}
