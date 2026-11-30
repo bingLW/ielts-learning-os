@@ -1,0 +1,14 @@
+fixed_code_commit=2c9cd0a707b3f12ce323b1de9427ee0f8806fb0d
+provider=openai-compatible
+model=deepseek-flash
+database=/tmp/ielts-provider-real-v273-fixed5-20261130.db
+fixtureVersion=synthetic-v273-1
+real_provider_fault_injection=NOT_RUN
+gate_c=DEGRADED
+
+> ielts-learning-os@2.7.3 test:provider:smoke
+> tsx scripts/provider-smoke.mts
+
+{"status":"DEGRADED","fixtureVersion":"synthetic-v273-1","reason":"真实成功路径、未授权拦截和日志核验通过；未对真实 Provider 注入故障，C8 仍为 NOT_RUN","realProviderSuccessPaths":"PASS","failureMatrix":"NOT_RUN","engineeringFailureMatrix":"RUN npm test -- src/lib/ai/__tests__/provider.test.ts src/lib/ai/__tests__/orchestrator.safety.integration.test.ts","consentNegative":{"status":"PASS","providerRequests":0},"writing":{"status":"PASS","evidenceCount":3},"grammar":{"status":"PASS","categories":["主谓一致","时态"],"evidenceCount":2},"planSuggestion":{"status":"PASS","pickCount":2,"estimatedMinutes":22,"planCountsBefore":{"versions":0,"tasks":0},"planCountsAfter":{"versions":0,"tasks":0}},"provider":"openai-compatible","model":"deepseek-flash","pricingUsdPerMtok":{"input":0.298153,"output":1.192611},"promptVersionIds":{"diag_writing":"cmx2rxw8v000tgq5ygfd6wmjb","diag_error":"cmx2rxw8w000wgq5yjuylt2jx","plan_suggest_candidates":"cmx2rxw94001hgq5y9ncc35wq"},"providerRequests":3,"budgetReservedUsd":0,"calls":[{"caseId":"C4","logId":"cmx2rycjw001qgq5yxmxcepsb","status":"OK","provider":"openai-compatible","model":"deepseek-flash","promptVersionId":"cmx2rxw8v000tgq5ygfd6wmjb","inputTokens":696,"outputTokens":1968,"estimatedCostUsd":0.002555,"latencyMs":21098,"errorCode":null},{"caseId":"C3","logId":"cmx2ryemq001sgq5yh6pqkwsd","status":"OK","provider":"openai-compatible","model":"deepseek-flash","promptVersionId":"cmx2rxw8w000wgq5yjuylt2jx","inputTokens":230,"outputTokens":139,"estimatedCostUsd":0.000234,"latencyMs":2682,"errorCode":null},{"caseId":"C5","logId":"cmx2ryibt001ugq5y8o8qewk7","status":"OK","provider":"openai-compatible","model":"deepseek-flash","promptVersionId":"cmx2rxw94001hgq5y9ncc35wq","inputTokens":425,"outputTokens":301,"estimatedCostUsd":0.000486,"latencyMs":4780,"errorCode":null}],"exitCode":2}
+
+exit_code=2

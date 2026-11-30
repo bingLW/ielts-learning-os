@@ -14,7 +14,8 @@
 
 - 新增 `scripts/provider-smoke.mts`、合成 fixtures、隔离路径保护、同意负向检查和失败矩阵。
 - 本地 HTTP 桩验证三类调用、结构化输出、日志、脱敏、预算释放和正式计划零写；该结果保持 `DEGRADED`，不冒充真实 Provider。
-- 当前真实 Provider 为 `NOT_RUN`，Gate C 未通过；没有配置凭据，没有向第三方发送数据。
+- `deepseek-flash` 真实 Provider 在全新 `/tmp` 隔离库完成写作、语法、规划 3 次调用，C1–C7、C9 通过；C8 真实故障注入未执行，Gate C 为 `DEGRADED`。
+- 修复真实调用暴露的诊断输出契约问题：等级范围二元数组、字符串 limitations、置信度大写枚举、原文证据和确定性等级校准；诊断输出上限提高为 4096，Smoke 超时传入统一编排层，并补回归测试。
 
 ### 计时、时区与 DST
 
@@ -31,10 +32,10 @@
 ### 浏览器回归与发布记录
 
 - Playwright 扩展为 E2E-01–10，覆盖复测/周复盘、0 分钟预算/休息日、音频元数据失败回滚和重复 key 回归断言。
-- 最终全量 Vitest 169 文件 / 2048 用例通过；Playwright 10/10 通过，无 skipped、flaky 或 pageerror。
+- 最终全量 Vitest 169 文件 / 2051 用例通过；Playwright 10/10 通过，无 skipped、flaky 或 pageerror。
 - 新增发布报告、Gate A–H 检查单、首次使用 Runbook、运维指南与固定提交证据。
 - 包版本与 lockfile 统一为 `2.7.3`，`dev` / `start` 仅绑定 `127.0.0.1`；Provider 冒烟测试在写入前拒绝含学习/活动数据的隔离库。
-- 总体保持 **NOT READY FOR FIRST USE**：真实 Provider 未验收，且尚未批准 Offline Limited Mode。
+- 总体保持 **NOT READY FOR FIRST USE**：Gate C 为 `DEGRADED`（C8 真实故障注入未执行），且尚未批准 Offline Limited Mode。
 
 ## v2.7.2 — 2026-11-29（首次使用收尾；NOT READY FOR FIRST USE）
 

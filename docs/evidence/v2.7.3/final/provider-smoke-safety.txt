@@ -6,55 +6,55 @@ TAP version 13
 # Subtest: 发布版本一致且开发/生产服务只绑定回环地址
 ok 1 - 发布版本一致且开发/生产服务只绑定回环地址
   ---
-  duration_ms: 2.635917
+  duration_ms: 1.584042
   type: 'test'
   ...
 # Subtest: 接受 /tmp 内已有数据库并保留连接参数
 ok 2 - 接受 /tmp 内已有数据库并保留连接参数
   ---
-  duration_ms: 0.211625
+  duration_ms: 0.145417
   type: 'test'
   ...
 # Subtest: 拒绝 /tmp/../ 路径穿越
 ok 3 - 拒绝 /tmp/../ 路径穿越
   ---
-  duration_ms: 0.172125
+  duration_ms: 0.106458
   type: 'test'
   ...
 # Subtest: 拒绝指向真实开发库的符号链接
 ok 4 - 拒绝指向真实开发库的符号链接
   ---
-  duration_ms: 0.303791
+  duration_ms: 0.186792
   type: 'test'
   ...
 # Subtest: 拒绝逃逸到 /tmp 外的符号链接
 ok 5 - 拒绝逃逸到 /tmp 外的符号链接
   ---
-  duration_ms: 0.751625
+  duration_ms: 0.763208
   type: 'test'
   ...
 # Subtest: 拒绝多硬链接数据库，避免写入共享文件
 ok 6 - 拒绝多硬链接数据库，避免写入共享文件
   ---
-  duration_ms: 0.348292
+  duration_ms: 0.303166
   type: 'test'
   ...
 # Subtest: 拒绝相对路径、缺失数据库、目录和非 file URL
 ok 7 - 拒绝相对路径、缺失数据库、目录和非 file URL
   ---
-  duration_ms: 0.103958
+  duration_ms: 0.089875
   type: 'test'
   ...
 # Subtest: 缺少模型标识时返回 NOT_CONFIGURED，不发起 Provider 请求
 ok 8 - 缺少模型标识时返回 NOT_CONFIGURED，不发起 Provider 请求
   ---
-  duration_ms: 210.784958
+  duration_ms: 172.933792
   type: 'test'
   ...
 # Subtest: 缺少显式模型价格时返回 NOT_CONFIGURED，不把未知成本记录为 0
 ok 9 - 缺少显式模型价格时返回 NOT_CONFIGURED，不把未知成本记录为 0
   ---
-  duration_ms: 199.878041
+  duration_ms: 170.052
   type: 'test'
   ...
 1..9
@@ -65,4 +65,4 @@ ok 9 - 缺少显式模型价格时返回 NOT_CONFIGURED，不把未知成本记�
 # cancelled 0
 # skipped 0
 # todo 0
-# duration_ms 526.502833
+# duration_ms 439.681583

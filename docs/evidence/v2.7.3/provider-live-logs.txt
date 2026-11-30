@@ -1,0 +1,36 @@
+fixed_code_commit=2c9cd0a707b3f12ce323b1de9427ee0f8806fb0d
+provider=openai-compatible
+model=deepseek-flash
+fixtureVersion=synthetic-v273-1
+database=/tmp/ielts-provider-real-v273-fixed5-20261130.db
+
+## AICallLog
+           id              status       provider           model            promptVersionId       inputTokens  outputTokens  estimatedCostUsd  latencyMs           errorCode              createdAt
+-------------------------  -------  -----------------  --------------  -------------------------  -----------  ------------  ----------------  ---------  ----------------------------  -------------
+cmx2rxw9i001mgq5y559hewc8  BLOCKED  openai-compatible  deepseek-flash  cmx2rxw8w000wgq5yjuylt2jx            0             0               0.0          0  EXTERNAL_AI_CONSENT_REQUIRED  1796013290647
+cmx2rycjw001qgq5yxmxcepsb  OK       openai-compatible  deepseek-flash  cmx2rxw8v000tgq5ygfd6wmjb          696          1968          0.002555      21098                                1796013311756
+cmx2ryemq001sgq5yh6pqkwsd  OK       openai-compatible  deepseek-flash  cmx2rxw8w000wgq5yjuylt2jx          230           139          0.000234       2682                                1796013314451
+cmx2ryibt001ugq5y8o8qewk7  OK       openai-compatible  deepseek-flash  cmx2rxw94001hgq5y9ncc35wq          425           301          0.000486       4780                                1796013319241
+
+
+## Published Prompt Versions
+    promptKey       version             id               status        checksum       publishedAt
+------------------  -------  -------------------------  ---------  ----------------  -------------
+ai.diag.error.v1          1  cmx2rxw8w000wgq5yjuylt2jx  PUBLISHED  08f0cd8e2f8e8bc8  1796013290624
+ai.diag.writing.v1        1  cmx2rxw8v000tgq5ygfd6wmjb  PUBLISHED  62a36b60cca46e4e  1796013290623
+ai.plan.suggest.v1        1  cmx2rxw94001hgq5y9ncc35wq  PUBLISHED  0b6f3451d81acf02  1796013290632
+
+
+## Plan Counts
+plan_versions
+-------------
+            0
+plan_tasks
+----------
+         0
+
+
+## Integrity
+integrity_check
+---------------
+ok

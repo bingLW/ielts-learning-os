@@ -2,7 +2,7 @@
 
 单用户、本地优先的英语学习闭环工作台：按用户当日可用时间与阶段证据生成计划，用数据库计时器把「计划 → 执行 → 记录 → 诊断 → 复习 → 复盘」串成一条闭环。v2.7.2 新增首次使用向导与强制诊断基线门禁，使用动态预算（建议值 60 分钟，可配置为 0 分钟或 1–600 分钟），不把固定 240–300 分钟当成人人适用的门槛；计划、执行与分析统计均由数据库聚合和纯函数计算。v2.7.3 完成生产依赖修复、真实 Provider 冒烟工具、计时与 DST 加固、数据库/备份恢复验证和完整浏览器回归。
 
-> **当前发布状态：NOT READY FOR FIRST USE。** 生产与全量依赖审计均为 0 漏洞，全量 Vitest 2048/2048、Playwright E2E-01–10 10/10 与隔离生产 build 已通过；真实 Provider Smoke Test 仍为 `NOT_RUN`，且尚未批准 Offline Limited Mode。不得把本地 fixture 或未执行项目写成验收通过。放行条件见 `docs/v2.7.3-release-checklist.md`。
+> **当前发布状态：NOT READY FOR FIRST USE。** 生产与全量依赖审计均为 0 漏洞；`deepseek-flash` 真实 Provider Smoke Test 已完成 3 次合成文本调用，C1–C7、C9 通过，但 C8 真实故障注入为 `NOT_RUN`，Gate C 为 `DEGRADED`，且尚未批准 Offline Limited Mode。不得把本地 fixture 或未执行项目写成验收通过。放行条件见 `docs/v2.7.3-release-checklist.md`。
 
 **v2.0 起支持三条并行学习轨道**，三者分别统计、分别验收，**绝不合并成一个「总能力分」**：
 
@@ -64,7 +64,7 @@
 | 数据库 | SQLite + Prisma 6 | 数据文件 `prisma/dev.db`，117 张表（v2.7.2 新增 FirstUseState 与 FileDeletionRetry 2 张表，并为 PlacementReport 增加 confirmedAt；历史增量见 §6） |
 | 校验 | zod v4 | 所有输入在 Server Action 入口校验，失败返回字段级错误；AI 结构化输出同样过 zod Schema |
 | 图表 | Recharts v3 | 全部 `'use client'`，统一走 `components/charts/ChartFrame` 挂载守卫 |
-| 测试 | Vitest 4.1.12 + Playwright 1.58.2 + Node 内置测试 | **169 个文件 / 2048 条用例**（v2.7.3 全量实测）；Playwright E2E-01–10 **10/10**（8.4 分钟）；另运行 migration/backup 脚本测试与 legacy E2E；集成与浏览器测试使用显式 `/tmp` 隔离库和独立存储目录 |
+| 测试 | Vitest 4.1.12 + Playwright 1.58.2 + Node 内置测试 | **169 个文件 / 2051 条用例**（v2.7.3 全量实测）；Playwright E2E-01–10 **10/10**（8.2 分钟）；另运行 migration/backup 脚本测试与 legacy E2E；集成与浏览器测试使用显式 `/tmp` 隔离库和独立存储目录 |
 
 ## 3. 环境要求
 
@@ -121,7 +121,7 @@ seed 只写「定义型数据」：用户配置、3 条学习目标、4 个阶�
 | `npm run dev` | 开发服务器（热更新） |
 | `npm run build` | 生产构建；**首次构建请关注第 8 节的已知限制** |
 | `npm start` | 启动生产构建产物并绑定 `127.0.0.1`（需先 build） |
-| `npm test` | 全部 Vitest 回归（169 文件 / 2048 用例，含 `/tmp` 备份恢复演练） |
+| `npm test` | 全部 Vitest 回归（169 文件 / 2051 用例，含 `/tmp` 备份恢复演练） |
 | `npm run lint` | ESLint 9 flat config；排除 `.next` 与测试报告等生成产物 |
 | `npm run test:watch` | 监听模式 |
 | `npm run test:e2e` | v2.1 + v2.2 + v2.3 + v2.4 + v2.4.1 端到端验收；全部使用显式 `/tmp` 隔离库，不读真实库 |
@@ -195,12 +195,12 @@ seed 只写「定义型数据」：用户配置、3 条学习目标、4 个阶�
 | L8 | 单用户、单进程 | 无账号体系、无多端同步；计时器状态靠 `updateMany` + `timerVersion` 乐观锁保证单端一致 |
 | L9 | 本地开发库历史 `db push` 事故已按授权归档重建（v2.7.2） | 旧库与一致性快照保留在 `backups/database/v2.7.2/`；新库 11 类学习记录为 0。该处置不构成生产库迁移授权，已有用户库仍禁止 `db push`/`db:reset` |
 | L10 | 趋势图至少需要 2 个非空有效点 | 只有 1 个点时显示「有效数据点不足」，不补 0，也不把已有汇总值说成没有数据 |
-| L11 | 真实 Provider Smoke Test 未执行 | 缺少合法凭据与显式第三方外发同意时保持 NOT_RUN / NOT CONFIGURED；本地 AI fixture 不算真实 Provider 验收 |
+| L11 | 真实 Provider 成功路径已通过，C8 故障注入未执行 | 保持 DEGRADED；本地 AI fixture 和工程失败矩阵不算真实供应商故障验收 |
 | L12 | Sharp 可选依赖仍被 npm 显示为 extraneous | `@emnapi/runtime` 与 `@img/sharp-wasm32` 来自 lockfile 的可选平台链，未进入顶层 manifest；`npm ci`、audit、构建和运行通过。后续仅在 npm/Sharp 修复展开行为时重新评估，不手工删除 lockfile entry |
 
 ## 9. 测试说明
 
-`npm test` 当前覆盖 **169 个文件、2048 条用例**（v2.7.3 全量实测）。绝大多数针对纯函数；集成测试由 `createTestDb(delegates)` 在系统临时目录从 schema 建库并写入声明夹具，**不复制、不清空真实 `prisma/dev.db`**。AI 单测通过 spy 注入假响应，不发外部请求；Playwright 使用独立 `/tmp` 数据库与存储目录。`npm run build` 与 `npm test` 应顺序执行：并行构建会清理 `.next`，可能让类型检查读到已删除的生成文件。
+`npm test` 当前覆盖 **169 个文件、2051 条用例**（v2.7.3 全量实测）。绝大多数针对纯函数；集成测试由 `createTestDb(delegates)` 在系统临时目录从 schema 建库并写入声明夹具，**不复制、不清空真实 `prisma/dev.db`**。AI 单测通过 spy 注入假响应，不发外部请求；Playwright 使用独立 `/tmp` 数据库与存储目录。`npm run build` 与 `npm test` 应顺序执行：并行构建会清理 `.next`，可能让类型检查读到已删除的生成文件。
 
 下表保留 v2.0 时期的领域纯函数用例分布（当时 14 文件 / 306 用例），后续版本的新增用例见 §13–§15。
 
@@ -948,7 +948,7 @@ v2.7.2 当时的发布状态为 **NOT READY FOR FIRST USE**；后续阻断项已
 ## 21. v2.7.3 生产验证与首次使用发布加固
 
 - 修复 PDF.js 6 High 风险及 Prisma 传递依赖、PostCSS、Vitest 开发链漏洞；生产与全量 `npm audit` 均为 0。
-- 新增真实 Provider Smoke Test 脚本、合成 fixtures、双重 opt-in、`/tmp` 隔离库保护与失败矩阵；真实 Provider 当前为 `NOT_RUN`。
+- 新增真实 Provider Smoke Test 脚本、合成 fixtures、双重 opt-in、`/tmp` 隔离库保护与失败矩阵；`deepseek-flash` 真实成功路径已通过，Gate C 因 C8 真实故障注入未执行而为 `DEGRADED`。
 - 计时服务增加可注入时钟，修复活跃秒数跨午夜拆分，覆盖暂停/恢复、幂等、并发 stop、纽约 DST 与无 DST 时区。
 - 本地开发库按授权归档重建；全新安装、SQLite 一致性备份、数据库 + uploads bundle、隔离恢复和 21 个负向用例通过。
 - 浏览器 E2E 扩展为 E2E-01–10，新增复测/周复盘、0 分钟预算/休息日、音频元数据失败回滚与重复 key 回归断言。
@@ -961,4 +961,4 @@ v2.7.2 当时的发布状态为 **NOT READY FOR FIRST USE**；后续阻断项已
 | `docs/v2.7.3-operations-guide.md` | 部署、Provider、备份恢复与隐私边界 |
 | `docs/v2.7.3-e2e-report.md` | 业务回归与 Playwright E2E-01–10 证据 |
 
-当前发布状态仍为 **NOT READY FOR FIRST USE**：Gate C 真实 Provider Smoke Test 为 `NOT_RUN`，且尚未批准并落实 Offline Limited Mode。其他 Gate 的最终判定以固定提交验证报告为准。
+当前发布状态仍为 **NOT READY FOR FIRST USE**：Gate C 真实 Provider Smoke Test 为 `DEGRADED`（C8 真实故障注入未执行），且尚未批准并落实 Offline Limited Mode。其他 Gate 的最终判定以固定提交验证报告为准。

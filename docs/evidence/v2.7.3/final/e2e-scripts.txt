@@ -61,7 +61,7 @@
   ✓ 周范围是 7 天
 
 ════════ 结果：31 通过 / 0 失败 ════════
-未读取或修改真实库；临时库已清理：/var/folders/f2/bk6lp12n47gcprlv5jfhtyq80000gn/T/ielts-e2e-v21-GhsHnd/test.db
+未读取或修改真实库；临时库已清理：/var/folders/f2/bk6lp12n47gcprlv5jfhtyq80000gn/T/ielts-e2e-v21-gfpUTl/test.db
 开始写入种子数据…
 ✓ UserProfile（单用户配置 + v2 三目标默认）已就绪
 ✓ Stage 4 个阶段 + 28 条验收项已就绪
@@ -74,19 +74,19 @@
 ✓ VocabularySource(MATERIAL) 已创建
 完成。注意：本 seed 不写入任何学习记录/错题/词汇假数据。
 == v2.2 端到端验收（独立临时库）==
-临时库：/var/folders/f2/bk6lp12n47gcprlv5jfhtyq80000gn/T/ielts-e2e-v22-y3UJom/test.db
+临时库：/var/folders/f2/bk6lp12n47gcprlv5jfhtyq80000gn/T/ielts-e2e-v22-2bL2G8/test.db
 
 [1] A0 微基线
-  ✓ 基线证据落库且为 A0 — cmx2mz9tb001vgqgwnfbzb0rp
+  ✓ 基线证据落库且为 A0 — cmx2s1fmh001vgqoit0d505o7
   ✓ 复测阶梯一次生成 4 级 — created=4
   ✓ 幂等重跑不新增排期 — second=0
   ✓ 到期日为 D0/D7/D30/D84 — 2026-09-01,2026-09-08,2026-10-01,2026-11-24
   ✓ 技能型复测未写入知识型 ReviewTask
 [2] 即时复测（D0）
   ✓ 即时复测校验通过
-  ✓ 即时复测已回写 completedEvidenceId — cmx2mz9tg0021gqgw5ysw5bbb
+  ✓ 即时复测已回写 completedEvidenceId — cmx2s1fmk0021gqoigxmff9hf
 [3] 第 7 天延迟复测（平行材料）
-  ✓ 延迟复测使用平行材料 — cmx2mz9ti0023gqgwir7iaf7f
+  ✓ 延迟复测使用平行材料 — cmx2s1fml0023gqoiqef13sz1
 [4] 第 30 天实际应用
   ✓ 实际应用证据可追溯
 [5] 第 84 天迁移验证（fixture）
@@ -138,7 +138,7 @@
 ✓ VocabularySource(MATERIAL) 已创建
 完成。注意：本 seed 不写入任何学习记录/错题/词汇假数据。
 == v2.3 端到端验收（独立临时库）==
-临时库：/var/folders/f2/bk6lp12n47gcprlv5jfhtyq80000gn/T/ielts-e2e-v23-61zGkM/test.db
+临时库：/var/folders/f2/bk6lp12n47gcprlv5jfhtyq80000gn/T/ielts-e2e-v23-qgCmE0/test.db
 
 [1] 兼容包生成与解析
   ✓ 解析出 3 个词条 — got=3
@@ -192,7 +192,7 @@
 
 [1m[30m[46m RUN [49m[39m[22m [36mv4.1.12 [39m[90m/Users/bing/ielts-learning-os[39m
 
- [32m✓[39m src/lib/actions/__tests__/tutor.integration.test.ts [2m([22m[2m4 tests[22m[2m)[22m[32m 192[2mms[22m[39m
+ [32m✓[39m src/lib/actions/__tests__/tutor.integration.test.ts [2m([22m[2m4 tests[22m[2m)[22m[32m 146[2mms[22m[39m
 [90mstdout[2m | src/lib/actions/__tests__/diagnostics.integration.test.ts[2m > [22m[2mP0-6 诊断录音统一音频安全入口[2m > [22m[2mAttempt/Asset 事务失败时回滚数据库并清理本次物理文件
 [22m[39mprisma:error 
 Invalid `tx.diagnosticAsset.create()` invocation in
@@ -204,10 +204,10 @@ Invalid `tx.diagnosticAsset.create()` invocation in
 → 653   await tx.diagnosticAsset.create(
 Foreign key constraint violated on the foreign key
 
- [32m✓[39m src/lib/actions/__tests__/diagnostics.integration.test.ts [2m([22m[2m11 tests[22m[2m)[22m[33m 348[2mms[22m[39m
+ [32m✓[39m src/lib/actions/__tests__/diagnostics.integration.test.ts [2m([22m[2m11 tests[22m[2m)[22m[32m 261[2mms[22m[39m
 
 [2m Test Files [22m [1m[32m2 passed[39m[22m[90m (2)[39m
 [2m      Tests [22m [1m[32m15 passed[39m[22m[90m (15)[39m
-[2m   Start at [22m 10:15:57
-[2m   Duration [22m 1.55s[2m (transform 368ms, setup 0ms, import 1.99s, tests 539ms, environment 0ms)[22m
+[2m   Start at [22m 12:37:36
+[2m   Duration [22m 1.23s[2m (transform 275ms, setup 0ms, import 1.58s, tests 407ms, environment 0ms)[22m
 

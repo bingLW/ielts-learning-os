@@ -1,31 +1,31 @@
 # v2.7.3 固定提交最终验证
 
-started_at=2026-11-30T10:14:16+08:00
-finished_at=2026-11-30T10:25:53+08:00
-fixed_code_commit=158635889d0153584e509fef2db6c2c176922215
-documentation_commit=158635889d0153584e509fef2db6c2c176922215
+started_at=2026-11-30T12:36:16+08:00
+finished_at=2026-11-30T12:47:12+08:00
+fixed_code_commit=2c9cd0a707b3f12ce323b1de9427ee0f8806fb0d
+documentation_commit=2c9cd0a707b3f12ce323b1de9427ee0f8806fb0d
 overall=PASS
 failed_commands=none
 
 ## Commands
 command=npm ci
-result=npm-ci exit=PASS duration_seconds=9
+result=npm-ci exit=PASS duration_seconds=8
 command=npm audit --omit=dev --json
-result=npm-audit-prod exit=PASS duration_seconds=2
+result=npm-audit-prod exit=PASS duration_seconds=1
 command=npm audit --json
 result=npm-audit-full exit=PASS duration_seconds=1
 command=npm run typecheck
 result=typecheck exit=PASS duration_seconds=2
 command=npm run typecheck:test
-result=typecheck-test exit=PASS duration_seconds=11
+result=typecheck-test exit=PASS duration_seconds=9
 command=npm run typecheck:e2e
-result=typecheck-e2e exit=PASS duration_seconds=4
+result=typecheck-e2e exit=PASS duration_seconds=3
 command=npm run lint
-result=lint exit=PASS duration_seconds=7
+result=lint exit=PASS duration_seconds=5
 command=npm test
-result=vitest exit=PASS duration_seconds=62
+result=vitest exit=PASS duration_seconds=49
 command=npm run test:e2e
-result=e2e-scripts exit=PASS duration_seconds=5
+result=e2e-scripts exit=PASS duration_seconds=3
 command=npm run test:provider:smoke:safety
 result=provider-smoke-safety exit=PASS duration_seconds=1
 command=npm run test:provider:smoke:fixtures
@@ -33,27 +33,34 @@ result=provider-smoke-fixtures exit=PASS duration_seconds=0
 command=npm run test:provider:smoke:harness
 result=provider-smoke-harness exit=PASS duration_seconds=4
 command=npm run test:backup
-result=backup exit=PASS duration_seconds=62
+result=backup exit=PASS duration_seconds=52
 command=npm run test:migration:v272
 result=migration exit=PASS duration_seconds=1
 command=npm run build
-result=build exit=PASS duration_seconds=26
+result=build exit=PASS duration_seconds=22
 command=npm run test:e2e:playwright
-result=playwright exit=PASS duration_seconds=499
+result=playwright exit=PASS duration_seconds=494
 command=env -u AI_PROVIDER_API_KEY -u OPENAI_API_KEY -u AI_PROVIDER_BASE_URL -u AI_PROVIDER_MODEL -u AI_SMOKE_OPT_IN -u AI_SMOKE_CONSENT npm run test:provider:smoke
 result=provider-preflight exit=PASS duration_seconds=0
 
 ## Structured Results
 production_audit={"info":0,"low":0,"moderate":0,"high":0,"critical":0,"total":0}
 full_audit={"info":0,"low":0,"moderate":0,"high":0,"critical":0,"total":0}
-vitest={"files":"169 passed (169)","tests":"2048 passed (2048)"}
-playwright={"startTime":"2026-11-30T02:17:34.481Z","durationMs":497551.968,"expected":10,"unexpected":0,"skipped":0,"flaky":0}
+vitest={"files":"169 passed (169)","tests":"2051 passed (2051)"}
+playwright={"startTime":"2026-11-30T04:38:58.265Z","durationMs":493029.343,"expected":10,"unexpected":0,"skipped":0,"flaky":0}
 real_provider_preflight=> ielts-learning-os@2.7.3 test:provider:smoke
 > tsx scripts/provider-smoke.mts
 
 {"status":"NOT_RUN","fixtureVersion":"synthetic-v273-1","reason":"未显式设置 AI_SMOKE_OPT_IN=1","exitCode":0}
-real_provider=NOT_RUN
-gate_c=NOT_RUN
+real_provider=DEGRADED
+real_provider_success_paths=PASS
+real_provider_failure_matrix=NOT_RUN
+real_provider_model=deepseek-flash
+real_provider_database=/tmp/ielts-provider-real-v273-fixed5-20261130.db
+real_provider_evidence=provider-live-smoke.txt
+real_provider_logs=provider-live-logs.txt
+real_provider_estimated_cost_usd=0.003275
+gate_c=DEGRADED
 overall_release=NOT READY FOR FIRST USE
 
 ## Data Safety
@@ -68,7 +75,7 @@ playwright_database=/tmp/ielts-e2e-v272-active/database.sqlite
 playwright_storage=/tmp/ielts-e2e-v272-active/storage
 
 ## Notes
-真实 Provider preflight 显式移除凭据与 opt-in，确保本轮不向第三方发送请求；工程测试与本地 HTTP 桩不替代真实 Provider 验收。
+真实 Provider 已在固定代码提交使用 deepseek-flash 与全新 /tmp 隔离库执行合成数据冒烟：成功路径 PASS、C8 真实故障注入 NOT_RUN、总体 DEGRADED；preflight 仅验证未授权时返回 NOT_RUN。
 完整命令输出保存在 docs/evidence/v2.7.3/final/；审计 JSON、npm ci、Playwright 与总结论文档已复制到 docs/evidence/v2.7.3。
 
 final_release_code_matches_fixed_validation_commit=true
