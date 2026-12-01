@@ -17,12 +17,15 @@
 - 新增 `c8-fault.integration.test.ts`：C8-01～C8-10 共 17 条本地 `ADAPTER_FAULT_INJECTION`，覆盖 TIMEOUT、429+Retry-After、5xx、非法 JSON、非法 schema、模型不可用、网络异常、空响应与鉴权失败。
 - 每场景断言无教学回合、证据或计划写入，原始作答保留，预算预占释放，日志脱敏，`requestId` 可区分。
 - C-Normal 真实 Provider：2026-12-01 在项目所有者授权下补跑通过，写作/语法/规划 3 次调用均 HTTP 200（`C_NORMAL_PASS`），确认成本 0.002364 美元；另有 1 次 1600 Token 上限下的空响应，成本未知。真实库未写入。
+- 真实库迁移：2026-12-01 停应用、双备份与 `/tmp` 演练（checksum `6a069f2a…a87eff`、117 表行数一致、integrity ok、FK 0）后，将 `prisma/dev.db` 迁移到 v2.7.4；`AppMigration` 现为 v2.7.4。
+- Provider 配置：Base URL 改为 `https://api.deepseek.com`；`deepseek-flash` 价格按官网高峰缓存未命中口径登记为输入 `0.298153`、输出 `1.192611` 美元每百万 tokens（汇率 6.708，实际空闲/缓存命中更低）。
+- 应用内真实调用验证：在生产配置的 `/tmp` 隔离副本上执行 `runAiTurn`，274/223 tokens、0.000348 美元、1 条 OK 日志；生产库零写入。
 
 ### 回归与文档
 
 - 固定提交 `598f7aa`：Vitest 170 文件 / 2084 用例、Legacy E2E 31/37/40 + 16、Playwright 10/10（490.88 秒，0 unexpected / skipped / flaky）、生产构建与全量/生产依赖审计（0 漏洞）通过。
-- 新增审计、Smoke/Fault 报告、测试报告、发布检查单、发布报告、首次使用审批与 Runbook。
-- 总体保持 **NOT READY FOR FIRST USE**：Gate C 已为 `C_PASS`；剩余阻断为真实 `prisma/dev.db` 未迁移，以及管理页 Base URL 含重复 `/chat/completions`、模型价格未登记。
+- 新增审计、Smoke/Fault 报告、测试报告、发布检查单、发布报告、首次使用审批、Runbook 与生产配置证据。
+- 总体保持 **NOT READY FOR FIRST USE**：Gate A–H 全部 `PASS`，技术阻断为 0；待项目所有者书面签署 `READY`，工程侧不自批。
 
 ## v2.7.3 — 2026-11-30（生产验证；NOT READY FOR FIRST USE）
 

@@ -10,7 +10,7 @@
 - 栈：Next.js 15 App Router + React 19 + TS strict + Tailwind v3 + Prisma 6 + SQLite（`prisma/dev.db`，117 张表）+ Recharts v3 + zod v4 + Vitest 4。
 - 文档：`docs/00-sop-source.md`（SOP 结构化基线）、`01-prd.md`（冻结）、`02-architecture.md`、`04-qa-report.md`（v1.5 + 附录 F 执行回填）、`05-handover.md`、`06-v2-upgrade-plan.md`（v2 差异分析 + 迁移方案 + P1–P5 执行回填）；`README.md` + `scripts/verify.sh` 为交付入口；v2.7.4 发布状态以 `docs/v2.7.4-release-checklist.md` 与 `docs/v2.7.4-first-use-approval.md` 为准。
 - 测试：Vitest 覆盖纯函数、服务与动作集成；Playwright 覆盖 `/tmp/ielts-e2e-v272-active` 隔离库上的 E2E-01–10。v2.7.4 固定提交 `598f7aa` 实测 170 个文件 / 2084 条用例、Playwright 10/10；证据见 `docs/v2.7.4-test-report.md` 与 `docs/v2.7.4-release-report.md`。
-- **交付状态**：v2.7.4 完成 Provider 边界加固与 C8 本地故障注入（`ADAPTER_FAULT_INJECTION`），**NOT READY FOR FIRST USE**。生产与全量依赖审计均为 0 漏洞；2026-12-01 在项目所有者授权下完成 C-Normal 真实调用（3 次成功，确认成本 0.002364 美元，另有 1 次空响应成本未知），Gate C 为 `C_PASS`。剩余阻断：真实 `prisma/dev.db` 未执行 v2.7.4 迁移；管理页 Base URL 含重复 `/chat/completions`、`AIModelConfig` 价格未登记。不得把 fixture、历史真实调用或未执行项目写成验收通过。
+- **交付状态**：v2.7.4 完成 Provider 边界加固与 C8 本地故障注入（`ADAPTER_FAULT_INJECTION`），**NOT READY FOR FIRST USE（技术阻断 0，待所有者签署 READY）**。生产与全量依赖审计均为 0 漏洞；2026-12-01 在项目所有者授权下完成 C-Normal 真实调用（3 次成功，确认成本 0.002364 美元，另有 1 次空响应成本未知），Gate C 为 `C_PASS`。同日真实 `prisma/dev.db` 已迁移到 v2.7.4，Base URL 改为 `https://api.deepseek.com`，`deepseek-flash` 价格已登记，隔离副本应用内调用成功（0.000348 美元，生产库零写入）；证据见 `docs/v2.7.4-production-config.md`。不得把 fixture、历史真实调用或未执行项目写成验收通过，不得工程侧自批 READY。
 
 ### v2.0 三轨道（P1 已落地的基础设施）
 

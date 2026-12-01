@@ -1,8 +1,8 @@
 # IELTS Learning OS
 
-单用户、本地优先的英语学习闭环工作台：按用户当日可用时间与阶段证据生成计划，用数据库计时器把「计划 → 执行 → 记录 → 诊断 → 复习 → 复盘」串成一条闭环。v2.7.2 新增首次使用向导与强制诊断基线门禁，使用动态预算（建议值 60 分钟，可配置为 0 分钟或 1–600 分钟），不把固定 240–300 分钟当成人人适用的门槛；计划、执行与分析统计均由数据库聚合和纯函数计算。v2.7.3 完成生产依赖修复、真实 Provider 冒烟工具、计时与 DST 加固、数据库/备份恢复验证和完整浏览器回归。v2.7.4 加固 Provider 重试/总时限/取消与错误分类，新增 C8-01～10 本地故障注入与可空计量迁移；2026-12-01 授权完成 C-Normal 真实 Provider 调用并通过，发布状态仍为 NOT READY FOR FIRST USE（真实库迁移与管理页配置待完成）。
+单用户、本地优先的英语学习闭环工作台：按用户当日可用时间与阶段证据生成计划，用数据库计时器把「计划 → 执行 → 记录 → 诊断 → 复习 → 复盘」串成一条闭环。v2.7.2 新增首次使用向导与强制诊断基线门禁，使用动态预算（建议值 60 分钟，可配置为 0 分钟或 1–600 分钟），不把固定 240–300 分钟当成人人适用的门槛；计划、执行与分析统计均由数据库聚合和纯函数计算。v2.7.3 完成生产依赖修复、真实 Provider 冒烟工具、计时与 DST 加固、数据库/备份恢复验证和完整浏览器回归。v2.7.4 加固 Provider 重试/总时限/取消与错误分类，新增 C8-01～10 本地故障注入与可空计量迁移；2026-12-01 授权完成 C-Normal 真实 Provider 调用并通过，真实库已迁移 v2.7.4，管理页 Base URL 与 `deepseek-flash` 价格已修正，发布状态为 NOT READY FOR FIRST USE（技术阻断清零，待所有者签署 READY）。
 
-> **当前发布状态：NOT READY FOR FIRST USE。** v2.7.4 已补齐 Provider 错误分类、有限重试、取消/总时限、未知 Token/成本账本和独立 C8 本地故障注入；2026-12-01 在项目所有者授权下完成 C-Normal 真实调用（3 次成功，确认成本 0.002364 美元），Gate C 为 `C_PASS`。剩余阻断为真实库 v2.7.4 迁移与管理页 Base URL/模型价格修正，放行条件见 `docs/v2.7.4-release-checklist.md`。
+> **当前发布状态：NOT READY FOR FIRST USE（技术阻断已清零，待所有者签署 READY）。** v2.7.4 已补齐 Provider 错误分类、有限重试、取消/总时限、未知 Token/成本账本和独立 C8 本地故障注入；2026-12-01 在项目所有者授权下完成 C-Normal 真实调用（3 次成功，确认成本 0.002364 美元），Gate C 为 `C_PASS`。同日完成真实库 v2.7.4 迁移、Base URL 修正与 `deepseek-flash` 价格登记，并在隔离副本上完成应用内真实调用验证（0.000348 美元，生产库零写入）。工程侧不自批 READY，放行条件见 `docs/v2.7.4-release-checklist.md`。
 
 **v2.0 起支持三条并行学习轨道**，三者分别统计、分别验收，**绝不合并成一个「总能力分」**：
 
@@ -968,9 +968,10 @@ v2.7.2 当时的发布状态为 **NOT READY FOR FIRST USE**；后续阻断项已
 ## 22. v2.7.4 Provider 故障验证与首次使用审批
 
 - Provider 统一重试策略（`AI_MAX_RETRIES=1`，TIMEOUT/NETWORK/RATE_LIMITED/SERVER_ERROR）、Retry-After 退避、全局 deadline 与调用方取消；未知 Token/成本写 `NULL`。
-- 新增 `AICallLog` 三列可空版本化迁移与 `db:install:v274`；真实 `prisma/dev.db` 未迁移。
+- 新增 `AICallLog` 三列可空版本化迁移与 `db:install:v274`；2026-12-01 真实 `prisma/dev.db` 已在停应用、双备份与 `/tmp` 演练后迁移到 v2.7.4。
 - 新增 C8-01～C8-10 本地 `ADAPTER_FAULT_INJECTION` 共 17 条用例，断言无教学回合/证据/计划写入、原始作答保留与预算释放；该结果不是真实供应商故障。
 - C-Normal 真实 Provider 调用于 2026-12-01 在项目所有者授权下通过：写作/语法/规划 3 次调用均 HTTP 200，未授权拦截 0 请求；确认成本 0.002364 美元，另有 1 次 1600 Token 上限下的空响应、成本未知。
+- 管理页 Base URL 为 `https://api.deepseek.com`，`deepseek-flash` 价格按官网高峰缓存未命中口径登记（`0.298153` / `1.192611` 美元每百万 tokens）；隔离副本应用内调用 274/223 tokens、0.000348 美元，生产库零写入。证据见 `docs/v2.7.4-production-config.md`。
 - 固定提交 `598f7aa` 上全量回归：Vitest 170 文件 / 2084 用例、Legacy E2E 31/37/40 + 16、Playwright 10/10、生产构建与依赖审计通过。
 
 | 文档 | 内容 |
@@ -979,9 +980,10 @@ v2.7.2 当时的发布状态为 **NOT READY FOR FIRST USE**；后续阻断项已
 | `docs/v2.7.4-provider-smoke-report.md` | C-Normal 授权预检与状态定义 |
 | `docs/v2.7.4-provider-fault-report.md` | C8 本地故障注入矩阵与业务不变量 |
 | `docs/v2.7.4-test-report.md` | 固定提交全量命令、结果与环境 |
+| `docs/v2.7.4-production-config.md` | 真实库迁移、Base URL 与模型价格、应用内调用验证证据 |
 | `docs/v2.7.4-release-checklist.md` | Gate A–H 放行条件与剩余阻断项 |
 | `docs/v2.7.4-release-report.md` | 固定提交、证据与总体判定 |
 | `docs/v2.7.4-first-use-approval.md` | 首次使用审批记录与所需批准 |
 | `docs/v2.7.4-first-use-runbook.md` | 首次使用、迁移、Provider 与故障排查 |
 
-当前发布状态仍为 **NOT READY FOR FIRST USE**：Gate C 已为 `C_PASS`；剩余阻断为真实 `prisma/dev.db` 未执行 v2.7.4 迁移，以及管理页 Base URL 含重复 `/chat/completions`、模型价格未登记。
+当前发布状态为 **NOT READY FOR FIRST USE（技术阻断 0，待项目所有者签署 READY）**：Gate C 已为 `C_PASS`；真实 `prisma/dev.db` 已于 2026-12-01 完成 v2.7.4 迁移，管理页 Base URL 已改为 `https://api.deepseek.com`，`deepseek-flash` 价格已登记，隔离副本应用内调用验证通过。剩余动作仅为项目所有者书面签署 `READY`，工程侧不得自批；证据见 `docs/v2.7.4-production-config.md`。
