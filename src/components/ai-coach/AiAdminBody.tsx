@@ -48,7 +48,7 @@ interface PromptRow {
 
 export interface AiAdminProps {
   engine: {
-    providerMode: 'mock' | 'external';
+    providerMode: 'mock' | 'external' | 'misconfigured';
     providerReason: string;
     modelConfig: { label: string; model: string };
   };
@@ -78,8 +78,8 @@ export interface AiAdminProps {
 const REASON_ZH: Record<string, string> = {
   external_ready: '外部 Provider 已开启且凭据齐备。',
   external_disabled: '外部 AI 未开启；当前使用模拟模型。',
-  missing_api_key: '已开启外部 AI，但尚未配置 API Key（本页或环境变量）；仍使用模拟模型。',
-  missing_base_url: '已开启外部 AI，但 Base URL 不合法；仍使用模拟模型。',
+  missing_api_key: '已开启外部 AI，但尚未配置 API Key（本页或环境变量）；调用将被阻断。',
+  missing_base_url: '已开启外部 AI，但 Base URL 不合法；调用将被阻断。',
 };
 
 const SOURCE_ZH: Record<AiAdminProps['credential']['source'], string> = {
@@ -294,7 +294,7 @@ export function AiAdminBody(props: AiAdminProps) {
       <Card title="Provider 状态">
         <ul className="space-y-1 text-xs">
           <li>
-            当前运行：<strong>{props.engine.providerMode === 'mock' ? '模拟模型' : '外部模型'}</strong>
+            当前运行：<strong>{props.engine.providerMode === 'mock' ? '模拟模型' : props.engine.providerMode === 'misconfigured' ? '配置错误' : '外部模型'}</strong>
             （{props.engine.modelConfig.label} / {props.engine.modelConfig.model}）
           </li>
           <li>判定原因：{REASON_ZH[props.engine.providerReason] ?? props.engine.providerReason}</li>

@@ -16,7 +16,7 @@ export default async function globalSetup(): Promise<void> {
   if (metadata.databaseUrl !== databaseUrl || metadata.storageRoot !== storageRoot) {
     throw new Error('E2E 准备元数据与当前隔离环境不一致');
   }
-  if (metadata.appMigrations !== 10 || metadata.appliedMigrations.length !== 10) {
+  if (metadata.appMigrations !== 11 || metadata.appliedMigrations.length !== 11) {
     throw new Error('E2E 权威迁移链元数据不完整');
   }
   for (const key of ['studyRecords', 'mistakes', 'planTasks', 'reports', 'attempts', 'evidence', 'uploads']) {

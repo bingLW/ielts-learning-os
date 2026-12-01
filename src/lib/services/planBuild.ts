@@ -503,7 +503,9 @@ interface AiLayerResult extends AiApplication {
 }
 
 function aiFailureNote(code: string, message: string): string {
-  if (code === 'INVALID_OUTPUT') return 'AI 输出未通过校验，已回落规则输出（INVALID_OUTPUT）';
+  if (code === 'INVALID_OUTPUT' || code === 'SCHEMA_VALIDATION_ERROR' || code === 'JSON_PARSE_ERROR') {
+    return 'AI 输出未通过校验，已回落规则输出（SCHEMA_VALIDATION_ERROR）';
+  }
   if (code === 'BUDGET_EXCEEDED') return 'AI 调用被预算拦截（BUDGET_EXCEEDED），已回落规则输出';
   return `AI 调用失败（${code}），已回落规则输出：${message}`;
 }

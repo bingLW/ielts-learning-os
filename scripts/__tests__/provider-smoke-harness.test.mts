@@ -54,6 +54,10 @@ test('非空隔离库在任何写入和 Provider 请求前被拒绝', { timeout:
         AI_PROVIDER_MODEL: 'synthetic-harness-model',
         AI_SMOKE_INPUT_PRICE_PER_MTOK: '0',
         AI_SMOKE_OUTPUT_PRICE_PER_MTOK: '0',
+        AI_SMOKE_NETWORK_MODE: 'LOCAL_ADAPTER_HARNESS',
+        AI_SMOKE_MAX_CALLS: '5',
+        AI_SMOKE_MAX_OUTPUT_TOKENS: '1600',
+        AI_SMOKE_TOTAL_BUDGET_USD: '1',
         DATABASE_URL: `file:${databasePath}`,
       });
       stdout = result.stdout;
@@ -97,7 +101,8 @@ test('本地 HTTP 桩可验证完整 smoke 流程，但结果保持 DEGRADED 且
     request.setEncoding('utf8');
     request.on('data', (chunk) => { body += chunk; });
     request.on('end', () => {
-      const payload = JSON.parse(body) as { messages: Array<{ content: string }> };
+      const payload = JSON.parse(body) as { messages: Array<{ content: string }>; max_tokens: number };
+      assert.equal(payload.max_tokens > 0 && payload.max_tokens <= 1600, true);
       assert.equal(payload.messages[0].content.includes('synthetic-harness-key'), false);
       const prompt = payload.messages.map((message) => message.content).join('\n');
       let content: unknown;
@@ -161,6 +166,10 @@ test('本地 HTTP 桩可验证完整 smoke 流程，但结果保持 DEGRADED 且
         AI_PROVIDER_MODEL: 'synthetic-harness-model',
         AI_SMOKE_INPUT_PRICE_PER_MTOK: '0',
         AI_SMOKE_OUTPUT_PRICE_PER_MTOK: '0',
+        AI_SMOKE_NETWORK_MODE: 'LOCAL_ADAPTER_HARNESS',
+        AI_SMOKE_MAX_CALLS: '5',
+        AI_SMOKE_MAX_OUTPUT_TOKENS: '1600',
+        AI_SMOKE_TOTAL_BUDGET_USD: '1',
         DATABASE_URL: `file:${databasePath}`,
       });
       stdout = result.stdout;
@@ -173,8 +182,11 @@ test('本地 HTTP 桩可验证完整 smoke 流程，但结果保持 DEGRADED 且
     assert.equal(exitCode, 2, `${stdout}\n${failureMessage}`);
     const report = JSON.parse(stdout.trim().split('\n').at(-1) ?? '{}') as {
       status: string;
+      executionMode: string;
+      normalStatus: string;
       providerRequests: number;
       failureMatrix: string;
+      limits: { maxCalls: number; maxOutputTokens: number; totalBudgetUsd: number; reservedCostUpperBoundUsd: number; confirmedCostUsd: number };
       consentNegative: { status: string; providerRequests: number };
       writing: { status: string };
       grammar: { status: string };
@@ -182,7 +194,10 @@ test('本地 HTTP 桩可验证完整 smoke 流程，但结果保持 DEGRADED 且
       calls: Array<{ status: string; model: string }>;
     };
     assert.equal(report.status, 'DEGRADED');
-    assert.equal(report.failureMatrix, 'NOT_RUN');
+    assert.equal(report.executionMode, 'LOCAL_ADAPTER_HARNESS');
+    assert.equal(report.normalStatus, 'C_NOT_RUN');
+    assert.equal(report.failureMatrix, 'SEE_SEPARATE_C8_REPORT');
+    assert.deepEqual(report.limits, { maxCalls: 5, maxOutputTokens: 1600, totalBudgetUsd: 1, reservedCostUpperBoundUsd: 0, confirmedCostUsd: 0 });
     assert.deepEqual(report.consentNegative, { status: 'PASS', providerRequests: 0 });
     assert.equal(report.writing.status, 'PASS');
     assert.equal(report.grammar.status, 'PASS');
@@ -193,6 +208,68 @@ test('本地 HTTP 桩可验证完整 smoke 流程，但结果保持 DEGRADED 且
     assert.equal(report.calls.length, 3);
     assert.ok(report.calls.every((call) => call.status === 'OK' && call.model === 'synthetic-harness-model'));
     assert.equal(stdout.includes('synthetic-harness-key'), false);
+  } finally {
+    await new Promise<void>((resolveClose, reject) => server.close((error) => error ? reject(error) : resolveClose()));
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('达到最大调用次数后停止并报告 BUDGET_LIMIT_REACHED', { timeout: 90_000 }, async () => {
+  const directory = mkdtempSync('/tmp/ielts-provider-budget-');
+  const databasePath = join(directory, 'smoke.sqlite');
+  await execFileAsync(process.execPath, ['--import', 'tsx', 'scripts/install-v272.mts', '--db', databasePath], {
+    cwd: root,
+    env: { ...process.env, DATABASE_URL: `file:${databasePath}` },
+    timeout: 60_000,
+  });
+  let requests = 0;
+  const server = createServer((request, response) => {
+    requests += 1;
+    request.resume();
+    request.on('end', () => {
+      response.writeHead(200, { 'content-type': 'application/json' });
+      response.end(JSON.stringify({
+        choices: [{ message: { content: JSON.stringify({
+          estimated_level: 'A2', level_range: ['A2', 'B1'],
+          dimensions: [{ criterion: '任务回应', score: 1, evidence: 'I prefer short daily study sessions' }],
+          strengths: [], issues: [], confidence: 'LOW', limitations: 'Synthetic fixture', needs_follow_up: true,
+        }) } }],
+        usage: { prompt_tokens: 10, completion_tokens: 5 },
+      }));
+    });
+  });
+  await new Promise<void>((resolveListen) => server.listen(0, '127.0.0.1', resolveListen));
+  const address = server.address();
+  assert.ok(address && typeof address !== 'string');
+  try {
+    let stdout = '';
+    let exitCode = 0;
+    try {
+      const result = await runSmoke({
+        ...process.env,
+        AI_SMOKE_OPT_IN: '1', AI_SMOKE_CONSENT: '1',
+        AI_SMOKE_NETWORK_MODE: 'LOCAL_ADAPTER_HARNESS',
+        AI_SMOKE_MAX_CALLS: '1',
+        AI_SMOKE_MAX_OUTPUT_TOKENS: '1600',
+        AI_SMOKE_TOTAL_BUDGET_USD: '1',
+        AI_PROVIDER_API_KEY: 'synthetic-harness-key',
+        AI_PROVIDER_BASE_URL: `http://127.0.0.1:${address.port}/v1`,
+        AI_PROVIDER_MODEL: 'synthetic-harness-model',
+        AI_SMOKE_INPUT_PRICE_PER_MTOK: '0', AI_SMOKE_OUTPUT_PRICE_PER_MTOK: '0',
+        DATABASE_URL: `file:${databasePath}`,
+      });
+      stdout = result.stdout;
+    } catch (error) {
+      const failure = error as { code?: number; stdout?: string; stderr?: string; message?: string };
+      exitCode = failure.code ?? -1;
+      stdout = failure.stdout ?? '';
+      assert.match(failure.stderr ?? failure.message ?? '', /^$/);
+    }
+    assert.equal(exitCode, 3, stdout);
+    const report = JSON.parse(stdout.trim().split('\n').at(-1) ?? '{}') as { status: string; providerRequests: number };
+    assert.equal(report.status, 'BUDGET_LIMIT_REACHED');
+    assert.equal(report.providerRequests, 1);
+    assert.equal(requests, 1);
   } finally {
     await new Promise<void>((resolveClose, reject) => server.close((error) => error ? reject(error) : resolveClose()));
     rmSync(directory, { recursive: true, force: true });

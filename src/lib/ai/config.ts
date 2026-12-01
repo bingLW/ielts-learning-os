@@ -18,7 +18,7 @@ import {
 import { MockProvider, OpenAICompatibleProvider } from './provider';
 import type { AiProvider } from './types';
 
-export type ProviderMode = 'mock' | 'external';
+export type ProviderMode = 'mock' | 'external' | 'misconfigured';
 
 export type ProviderReason =
   | 'external_ready'
@@ -38,10 +38,10 @@ export function resolveProviderMode(input: ProviderEnvInput): {
 } {
   if (!input.externalAiEnabled) return { mode: 'mock', reason: 'external_disabled' };
   if (!input.apiKey || input.apiKey.trim().length < 8) {
-    return { mode: 'mock', reason: 'missing_api_key' };
+    return { mode: 'misconfigured', reason: 'missing_api_key' };
   }
   if (!input.baseUrl || !/^https?:\/\//.test(input.baseUrl.trim())) {
-    return { mode: 'mock', reason: 'missing_base_url' };
+    return { mode: 'misconfigured', reason: 'missing_base_url' };
   }
   return { mode: 'external', reason: 'external_ready' };
 }
@@ -161,6 +161,9 @@ export function createProvider(
   config: Pick<ResolvedEngineConfig, 'providerMode' | 'modelConfig' | 'credentials'>,
 ): AiProvider {
   const { credentials } = config;
+  if (config.providerMode === 'misconfigured') {
+    throw new Error('外部 AI 已启用，但 Provider 凭据或地址配置不完整');
+  }
   if (config.providerMode === 'external') {
     return new OpenAICompatibleProvider({
       baseUrl: credentials.baseUrl,

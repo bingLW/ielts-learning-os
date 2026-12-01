@@ -15,9 +15,10 @@ const schemaRevisions = [
   { version: 'v2.5', revision: '7622f57' },
   { version: 'v2.6', revision: 'f87b0f6' },
   { version: 'v2.7.1', revision: 'c4911cf' },
-  { version: 'v2.7.2', revision: null },
+  { version: 'v2.7.2', revision: 'b73e10c063ae190ac40d7159cfce120a3e56f616' },
+  { version: 'v2.7.4', revision: null },
 ] as const;
-const authoritativeAppMigrations = ['v2.2', 'v2.3', 'v2.4', 'v2.4.1', 'v2.4.2', 'v2.5', 'v2.6', 'v2.7', 'v2.7.1', 'v2.7.2'];
+const authoritativeAppMigrations = ['v2.2', 'v2.3', 'v2.4', 'v2.4.1', 'v2.4.2', 'v2.5', 'v2.6', 'v2.7', 'v2.7.1', 'v2.7.2', 'v2.7.4'];
 
 function prisma(args: string[], encoding: 'utf8' | 'buffer' = 'utf8'): string | Buffer {
   return execFileSync(process.execPath, [prismaCli, ...args], {
@@ -122,7 +123,7 @@ async function prepareE2E(): Promise<void> {
     ]);
     const metadata = {
       databaseUrl, storageRoot, initializedAt: new Date().toISOString(),
-      migrationStrategy: 'prisma migrate deploy from empty through authoritative v2.1-v2.7.2 schema revisions',
+      migrationStrategy: 'prisma migrate deploy from empty through authoritative v2.1-v2.7.4 schema revisions',
       appliedMigrations, appMigrations,
       staticSeedCounts: { stages, studyRecords, mistakes, planTasks, reports, attempts, evidence, uploads },
     };

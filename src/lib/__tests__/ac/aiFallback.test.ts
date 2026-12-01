@@ -178,7 +178,7 @@ describe('T14 aiMode=failed 回退（①–③）', () => {
     }
   });
 
-  it('③ 非法 JSON（schema 不过）→ INVALID_OUTPUT → failed', async () => {
+  it('③ 非法 JSON（schema 不过）→ SCHEMA_VALIDATION_ERROR → failed', async () => {
     completeSpy.mockReset();
     completeSpy.mockImplementation(async (request) => {
       if (request.kind === 'plan_suggest_candidates') {
@@ -196,7 +196,7 @@ describe('T14 aiMode=failed 回退（①–③）', () => {
     expect(result.ok).toBe(true);
     if (!result.ok) return;
     expect(result.data.aiMode).toBe('failed');
-    expect(result.data.aiNote).toContain('INVALID_OUTPUT');
+    expect(result.data.aiNote).toContain('SCHEMA_VALIDATION_ERROR');
     for (const task of result.data.days.flatMap((day) => day.tasks)) {
       expect(task.byAi).toBe(false);
       expect(task.explanation.wordingSource).toBe('TEMPLATE');

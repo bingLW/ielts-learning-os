@@ -20,7 +20,14 @@ import { resolveIsolatedSmokeDatabase } from './helpers/providerSmokeSafety.mts'
 
 const LIVE_DB = resolve('prisma/dev.db');
 
-type SmokeStatus = 'PASS' | 'DEGRADED' | 'FAIL' | 'NOT_RUN' | 'NOT_CONFIGURED';
+type SmokeStatus = 'PASS' | 'DEGRADED' | 'FAIL' | 'NOT_RUN' | 'NOT_CONFIGURED' | 'BUDGET_LIMIT_REACHED';
+
+class SmokeBudgetLimitError extends Error {
+  constructor() {
+    super('BUDGET_LIMIT_REACHED');
+    this.name = 'SmokeBudgetLimitError';
+  }
+}
 
 function output(status: SmokeStatus, details: Record<string, unknown> = {}) {
   console.log(JSON.stringify({ status, fixtureVersion: PROVIDER_SMOKE_FIXTURE_VERSION, ...details }));
@@ -87,14 +94,95 @@ async function main() {
     process.exitCode = 1;
     return;
   }
+  const maxCalls = Number(process.env.AI_SMOKE_MAX_CALLS ?? '5');
+  const maxOutputTokens = Number(process.env.AI_SMOKE_MAX_OUTPUT_TOKENS ?? '1600');
+  const totalBudgetUsd = Number(process.env.AI_SMOKE_TOTAL_BUDGET_USD ?? '1');
+  if (!Number.isInteger(maxCalls) || maxCalls < 1 || maxCalls > 5
+    || !Number.isInteger(maxOutputTokens) || maxOutputTokens < 1 || maxOutputTokens > 4096
+    || !Number.isFinite(totalBudgetUsd) || totalBudgetUsd <= 0) {
+    output('FAIL', {
+      reason: 'Smoke 限额无效：调用次数 1–5、单次输出 Token 1–4096、总成本上限必须为正数',
+      exitCode: 1,
+    });
+    process.exitCode = 1;
+    return;
+  }
+  const executionMode = process.env.AI_SMOKE_NETWORK_MODE === 'LOCAL_ADAPTER_HARNESS'
+    ? 'LOCAL_ADAPTER_HARNESS'
+    : 'REAL_PROVIDER_SMOKE';
+  const isLoopbackUrl = (value: string): boolean => {
+    try {
+      const url = new URL(value);
+      return (url.protocol === 'http:' || url.protocol === 'https:')
+        && (url.hostname === '127.0.0.1' || url.hostname === '::1');
+    } catch {
+      return false;
+    }
+  };
+  if (executionMode === 'LOCAL_ADAPTER_HARNESS' && !isLoopbackUrl(baseUrl)) {
+    output('FAIL', {
+      reason: 'LOCAL_ADAPTER_HARNESS 只允许 127.0.0.1 或 ::1 回环地址，拒绝可能外发的 URL',
+      exitCode: 1,
+    });
+    process.exitCode = 1;
+    return;
+  }
   const prisma = new PrismaClient({ datasources: { db: { url: isolated.databaseUrl } } });
   const nativeFetch = globalThis.fetch;
   let providerRequests = 0;
-  globalThis.fetch = async (...args: Parameters<typeof fetch>) => {
+  let reservedCostUpperBoundUsd = 0;
+  let budgetLimitReached = false;
+  const networkRequests: Array<{ startedAt: string; endedAt: string; httpStatus: number | null }> = [];
+  globalThis.fetch = async (input, init) => {
+    const startedAt = new Date().toISOString();
+    const requestUrl = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+    if (executionMode === 'LOCAL_ADAPTER_HARNESS' && !isLoopbackUrl(requestUrl)) {
+      throw new Error('LOCAL_ADAPTER_HARNESS 拒绝非回环网络请求');
+    }
+    if (providerRequests >= maxCalls || reservedCostUpperBoundUsd >= totalBudgetUsd) {
+      budgetLimitReached = true;
+      throw new SmokeBudgetLimitError();
+    }
+    const body = typeof init?.body === 'string' ? init.body : '';
+    const inputTokenUpperBound = Buffer.byteLength(body, 'utf8');
+    const costUpperBound = (inputTokenUpperBound * inputPrice + maxOutputTokens * outputPrice) / 1_000_000;
+    if (reservedCostUpperBoundUsd + costUpperBound > totalBudgetUsd) {
+      budgetLimitReached = true;
+      throw new SmokeBudgetLimitError();
+    }
+    reservedCostUpperBoundUsd += costUpperBound;
     providerRequests += 1;
-    return nativeFetch(...args);
+    try {
+      const response = await nativeFetch(input, {
+        ...init,
+        ...(executionMode === 'LOCAL_ADAPTER_HARNESS' ? { redirect: 'error' as const } : {}),
+      });
+      networkRequests.push({ startedAt, endedAt: new Date().toISOString(), httpStatus: response.status });
+      return response;
+    } catch (error) {
+      networkRequests.push({ startedAt, endedAt: new Date().toISOString(), httpStatus: null });
+      throw error;
+    }
   };
   const calls: Record<string, unknown>[] = [];
+
+  function budgetReached(caseId: string): boolean {
+    if (!budgetLimitReached) return false;
+    output('BUDGET_LIMIT_REACHED', {
+      caseId,
+      reason: '本次 Smoke 的调用次数或保守成本上限已耗尽，停止后续请求',
+      executionMode,
+      maxCalls,
+      maxOutputTokens,
+      totalBudgetUsd,
+      reservedCostUpperBoundUsd,
+      providerRequests,
+      calls,
+      exitCode: 3,
+    });
+    process.exitCode = 3;
+    return true;
+  }
 
   async function callLog(logId: string, caseId: string) {
     const log = await prisma.aICallLog.findUnique({
@@ -109,6 +197,9 @@ async function main() {
         estimatedCostUsd: true,
         latencyMs: true,
         errorCode: true,
+        requestId: true,
+        redactedMetadataJson: true,
+        createdAt: true,
       },
     });
     if (!log) {
@@ -118,6 +209,7 @@ async function main() {
     }
     calls.push({ caseId, logId, ...log });
     if (log.status !== 'OK' || log.provider !== 'openai-compatible' || log.model !== model
+      || log.inputTokens === null || log.outputTokens === null || log.estimatedCostUsd === null
       || log.inputTokens < 0 || log.outputTokens < 0 || log.estimatedCostUsd < 0 || log.latencyMs < 0) {
       output('FAIL', { caseId, reason: 'CALL_LOG_INVALID_OR_NOT_EXTERNAL', logId, status: log.status, exitCode: 1 });
       process.exitCode = 1;
@@ -246,7 +338,9 @@ async function main() {
       learnerAnswer: WRITING_FIXTURE.learnerAnswer,
       externalAiConsent: true,
       timeoutMs,
+      maxOutputTokens,
     });
+    if (budgetReached('C4')) return;
     if (!writing.ok) {
       output('FAIL', { caseId: 'C4', code: writing.code, reason: writing.message, exitCode: 1 });
       process.exitCode = 1;
@@ -277,9 +371,10 @@ async function main() {
       },
       temperature: 0.1,
       timeoutMs,
-      maxOutputTokens: 600,
+      maxOutputTokens: Math.min(600, maxOutputTokens),
       logMetadata: { scope: 'provider-smoke', fixture: 'error' },
     });
+    if (budgetReached('C3')) return;
     if (!errorOutcome.ok) {
       output('FAIL', { caseId: 'C3', code: errorOutcome.code, exitCode: 1 });
       process.exitCode = 1;
@@ -314,7 +409,9 @@ async function main() {
       budgetMinutes: PLAN_FIXTURE.budgetMinutes,
       dailyBudgets: [...PLAN_FIXTURE.dailyBudgets],
       timeoutMs,
+      maxOutputTokens,
     });
+    if (budgetReached('C5')) return;
     if (!plan.ok) {
       output('FAIL', { caseId: 'C5', code: plan.code, exitCode: 1 });
       process.exitCode = 1;
@@ -355,11 +452,16 @@ async function main() {
       return;
     }
 
-    output('DEGRADED', {
-      reason: '真实成功路径、未授权拦截和日志核验通过；未对真实 Provider 注入故障，C8 仍为 NOT_RUN',
-      realProviderSuccessPaths: 'PASS',
-      failureMatrix: 'NOT_RUN',
-      engineeringFailureMatrix: 'RUN npm test -- src/lib/ai/__tests__/provider.test.ts src/lib/ai/__tests__/orchestrator.safety.integration.test.ts',
+    const confirmedCostUsd = calls.reduce((sum, call) => sum + (typeof call.estimatedCostUsd === 'number' ? call.estimatedCostUsd : 0), 0);
+    const normalStatus = executionMode === 'REAL_PROVIDER_SMOKE' ? 'C_NORMAL_PASS' : 'C_NOT_RUN';
+    output(executionMode === 'REAL_PROVIDER_SMOKE' ? 'PASS' : 'DEGRADED', {
+      reason: executionMode === 'REAL_PROVIDER_SMOKE'
+        ? '真实成功路径、未授权拦截和日志核验通过；C8 由独立本地故障注入报告判定'
+        : '本地 HTTP 桩仅验证 Smoke 编排，不是真实 Provider 验收',
+      executionMode,
+      normalStatus,
+      realProviderSuccessPaths: executionMode === 'REAL_PROVIDER_SMOKE' ? 'PASS' : 'NOT_RUN',
+      failureMatrix: 'SEE_SEPARATE_C8_REPORT',
       consentNegative: { status: 'PASS', providerRequests: 0 },
       writing: { status: 'PASS', ...writingValidation.details },
       grammar: { status: 'PASS', ...errorValidation.details },
@@ -372,12 +474,14 @@ async function main() {
         diag_error: registry.diag_error.versionId,
         plan_suggest_candidates: registry.plan_suggest_candidates.versionId,
       },
+      limits: { maxCalls, maxOutputTokens, totalBudgetUsd, reservedCostUpperBoundUsd, confirmedCostUsd },
       providerRequests,
+      networkRequests,
       budgetReservedUsd: setting.budgetReservedUsd,
       calls,
-      exitCode: 2,
+      exitCode: executionMode === 'REAL_PROVIDER_SMOKE' ? 0 : 2,
     });
-    process.exitCode = 2;
+    process.exitCode = executionMode === 'REAL_PROVIDER_SMOKE' ? 0 : 2;
   } finally {
     globalThis.fetch = nativeFetch;
     await prisma.$disconnect();

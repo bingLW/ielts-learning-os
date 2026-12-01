@@ -38,7 +38,7 @@ interface SessionRow {
 
 export interface AiCoachHomeProps {
   engine: {
-    providerMode: 'mock' | 'external';
+    providerMode: 'mock' | 'external' | 'misconfigured';
     providerReason: string;
     modelConfig: { label: string; model: string };
     setting: { dailyBudgetUsd: number; monthlyBudgetUsd: number; warnPercent: number };
@@ -53,8 +53,8 @@ export interface AiCoachHomeProps {
 const PROVIDER_REASON_ZH: Record<string, string> = {
   external_ready: '外部 Provider 已就绪',
   external_disabled: '外部 AI 未开启（设置页可开启）',
-  missing_api_key: '未配置 API Key（管理页或环境变量），回落模拟模型',
-  missing_base_url: '缺少 Base URL，回落模拟模型',
+  missing_api_key: '未配置 API Key（管理页或环境变量），外部调用将被阻断',
+  missing_base_url: 'Base URL 不合法，外部调用将被阻断',
 };
 
 export function AiCoachHomeBody(props: AiCoachHomeProps) {
@@ -112,9 +112,9 @@ export function AiCoachHomeBody(props: AiCoachHomeProps) {
       <div className="grid gap-3 sm:grid-cols-3">
         <StatTile
           label="当前 Provider"
-          value={props.engine.providerMode === 'mock' ? '模拟模型' : '外部模型'}
+          value={props.engine.providerMode === 'mock' ? '模拟模型' : props.engine.providerMode === 'misconfigured' ? '配置错误' : '外部模型'}
           hint={props.engine.modelConfig.label}
-          tone={props.engine.providerMode === 'mock' ? 'warn' : 'actual'}
+          tone={props.engine.providerMode === 'external' ? 'actual' : 'warn'}
           scopeNote={PROVIDER_REASON_ZH[props.engine.providerReason] ?? props.engine.providerReason}
         />
         <StatTile

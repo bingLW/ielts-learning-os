@@ -18,7 +18,7 @@ test.after(() => rmSync(directory, { recursive: true, force: true }));
 test('发布版本一致且开发/生产服务只绑定回环地址', () => {
   const manifest = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as { version: string; scripts: Record<string, string> };
   const lock = JSON.parse(readFileSync(join(root, 'package-lock.json'), 'utf8')) as { version: string; packages: Record<string, { version?: string }> };
-  assert.equal(manifest.version, '2.7.3');
+  assert.equal(manifest.version, '2.7.4');
   assert.equal(lock.version, manifest.version);
   assert.equal(lock.packages[''].version, manifest.version);
   assert.equal(manifest.scripts.dev, 'next dev --hostname 127.0.0.1');

@@ -440,28 +440,44 @@ test.describe.serial('v2.7.3 Playwright browser E2E-01–10', () => {
     expect(actionIds.confirm, 'E2E-04 must capture confirm action first').toBeTruthy();
     await page.goto('/diagnostics');
     const providerResults: unknown[] = [];
+    const advanceToOpenTask = async (sessionId: string) => {
+      let item = await currentDiagnosticItem(sessionId);
+      if (!item) throw new Error(`诊断会话 ${sessionId} 没有当前题`);
+      for (let index = 0; index < 15 && item !== null && item.taskType !== 'OPEN_TASK'; index += 1) {
+        const itemId = item.id;
+        const result = await invokeAction(page, actionIds.submit, {
+          sessionId, itemId,
+          responseText: item.correctAnswer ?? '',
+          timeSpentSec: 20, clientRequestId: randomUUID(),
+        });
+        expect(result.ok, result.error).toBe(true);
+        item = await currentDiagnosticItem(sessionId);
+      }
+      if (!item) throw new Error('诊断队列意外结束');
+      expect(item.taskType).toBe('OPEN_TASK');
+      return item;
+    };
+    const faultExpectations = {
+      unavailable: { code: 'SERVER_ERROR', status: 'ERROR', attempts: 2, usage: null },
+      'invalid-json': { code: 'JSON_PARSE_ERROR', status: 'INVALID_OUTPUT', attempts: 1, usage: { input: 10, output: 5 } },
+      'invalid-schema': { code: 'SCHEMA_VALIDATION_ERROR', status: 'INVALID_OUTPUT', attempts: 1, usage: { input: 10, output: 5 } },
+    } as const;
     for (const mode of ['unavailable', 'invalid-json', 'invalid-schema'] as const) {
       await setAiMode(mode);
       const created = await createDiagnosticSession(prisma, {
         includeEmlr: false, goals: ['IELTS'],
         background: { examType: 'ACADEMIC', recordingConsent: false, externalAiConsent: true },
       });
-      let item = await currentDiagnosticItem(created.sessionId);
-      if (!item) throw new Error(`诊断会话 ${created.sessionId} 没有当前题`);
-      for (let index = 0; index < 15 && item !== null && item.taskType !== 'OPEN_TASK'; index += 1) {
-        const itemId = item.id;
-        const correctAnswer = item.correctAnswer ?? '';
-        const result = await invokeAction(page, actionIds.submit, {
-          sessionId: created.sessionId, itemId,
-          responseText: correctAnswer,
-          timeSpentSec: 20, clientRequestId: randomUUID(),
-        });
-        expect(result.ok, result.error).toBe(true);
-        item = await currentDiagnosticItem(created.sessionId);
-      }
-      if (!item) throw new Error('诊断队列意外结束');
-      expect(item.taskType).toBe('OPEN_TASK');
+      const item = await advanceToOpenTask(created.sessionId);
       const answer = `Preserved provider failure answer ${mode} ${item.itemCode}. This original response must remain available even when the configured provider cannot return a valid evaluation.`;
+      const logsBefore = await prisma.aICallLog.count();
+      const planCountsBefore = {
+        tasks: await prisma.planTask.count(),
+        versions: await prisma.planVersion.count(),
+        snapshots: await prisma.planningSnapshot.count(),
+        evidence: await prisma.evidenceRecord.count(),
+        turns: await prisma.aILearningTurn.count(),
+      };
       const result = await invokeAction(page, actionIds.submit, {
         sessionId: created.sessionId, itemId: item.id, responseText: answer,
         timeSpentSec: 30, clientRequestId: randomUUID(),
@@ -471,9 +487,85 @@ test.describe.serial('v2.7.3 Playwright browser E2E-01–10', () => {
       const attempt = await prisma.diagnosticAttempt.findFirstOrThrow({ where: { sessionId: created.sessionId, itemId: item.id }, orderBy: { sequence: 'desc' } });
       expect(attempt.responseText).toBe(answer);
       expect(attempt.evidenceId).toBeNull();
-      providerResults.push({ mode, sessionId: created.sessionId, attemptId: attempt.id, status: attempt.status, preserved: true });
+
+      const expected = faultExpectations[mode];
+      const logs = await prisma.aICallLog.findMany({ orderBy: { createdAt: 'asc' }, skip: logsBefore });
+      expect(logs).toHaveLength(expected.attempts);
+      expect(new Set(logs.map((log) => log.requestId)).size).toBe(expected.attempts);
+      for (const log of logs) {
+        expect(log.provider).toBe('openai-compatible');
+        expect(log.model).toBe('e2e-local-fixture');
+        expect(log.status).toBe(expected.status);
+        expect(log.errorCode).toBe(expected.code);
+        expect(log.redactedMetadataJson).not.toContain('e2e-local-fixture-key');
+        if (expected.usage === null) {
+          expect(log.inputTokens).toBeNull();
+          expect(log.outputTokens).toBeNull();
+          expect(log.estimatedCostUsd).toBeNull();
+        } else {
+          expect(log.inputTokens).toBe(expected.usage.input);
+          expect(log.outputTokens).toBe(expected.usage.output);
+          expect(log.estimatedCostUsd).not.toBeNull();
+        }
+      }
+      expect({
+        tasks: await prisma.planTask.count(),
+        versions: await prisma.planVersion.count(),
+        snapshots: await prisma.planningSnapshot.count(),
+        evidence: await prisma.evidenceRecord.count(),
+        turns: await prisma.aILearningTurn.count(),
+      }).toEqual(planCountsBefore);
+      providerResults.push({
+        mode, sessionId: created.sessionId, attemptId: attempt.id, status: attempt.status,
+        preserved: true, errorCode: expected.code, callStatus: expected.status,
+        attempts: logs.length, requestIds: logs.map((log) => log.requestId),
+        unknownMetering: expected.usage === null, businessWritesUnchanged: true,
+      });
     }
     await setAiMode('valid');
+
+    const recoveredSession = await createDiagnosticSession(prisma, {
+      includeEmlr: false, goals: ['IELTS'],
+      background: { examType: 'ACADEMIC', recordingConsent: false, externalAiConsent: true },
+    });
+    const recoveredItem = await advanceToOpenTask(recoveredSession.sessionId);
+    const recoveredAnswer = 'After the provider recovered, I wrote a new independent response and kept the original text intact. This answer describes a short trip I took last summer with my family near the sea.';
+    const evidenceBeforeRecovery = await prisma.evidenceRecord.count();
+    const logsBeforeRecovery = await prisma.aICallLog.count();
+    const planCountsBeforeRecovery = {
+      tasks: await prisma.planTask.count(),
+      versions: await prisma.planVersion.count(),
+      snapshots: await prisma.planningSnapshot.count(),
+    };
+    const recovered = await invokeAction(page, actionIds.submit, {
+      sessionId: recoveredSession.sessionId, itemId: recoveredItem.id, responseText: recoveredAnswer,
+      timeSpentSec: 30, clientRequestId: randomUUID(),
+    });
+    expect(recovered.ok, recovered.error).toBe(true);
+    expect(actionData<{ status: string; pendingEvaluation: boolean }>(recovered)).toMatchObject({ status: 'SCORED', pendingEvaluation: false });
+    const recoveredAttempt = await prisma.diagnosticAttempt.findFirstOrThrow({
+      where: { sessionId: recoveredSession.sessionId, itemId: recoveredItem.id }, orderBy: { sequence: 'desc' },
+    });
+    expect(recoveredAttempt.responseText).toBe(recoveredAnswer);
+    expect(recoveredAttempt.evidenceId).not.toBeNull();
+    const recoveredEvidence = await prisma.evidenceRecord.findUniqueOrThrow({ where: { id: recoveredAttempt.evidenceId! } });
+    expect(recoveredEvidence.outputText).toContain(recoveredAnswer);
+    expect(await prisma.evidenceRecord.count()).toBe(evidenceBeforeRecovery + 1);
+    const recoveryLogs = await prisma.aICallLog.findMany({ orderBy: { createdAt: 'asc' }, skip: logsBeforeRecovery });
+    expect(recoveryLogs).toHaveLength(1);
+    expect(recoveryLogs[0]).toMatchObject({ status: 'OK', errorCode: null, inputTokens: 10, outputTokens: 5 });
+    expect(recoveryLogs[0].estimatedCostUsd).not.toBeNull();
+    expect({
+      tasks: await prisma.planTask.count(),
+      versions: await prisma.planVersion.count(),
+      snapshots: await prisma.planningSnapshot.count(),
+    }).toEqual(planCountsBeforeRecovery);
+    providerResults.push({
+      mode: 'valid-recovery', sessionId: recoveredSession.sessionId, attemptId: recoveredAttempt.id,
+      status: recoveredAttempt.status, evidenceId: recoveredAttempt.evidenceId, preserved: true,
+      attempts: recoveryLogs.length, requestIds: recoveryLogs.map((log) => log.requestId),
+      businessWritesUnchanged: true,
+    });
 
     const duplicateSession = await createDiagnosticSession(prisma, {
       includeEmlr: false, goals: ['IELTS'], background: { examType: 'ACADEMIC', recordingConsent: false, externalAiConsent: true },

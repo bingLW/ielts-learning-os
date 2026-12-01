@@ -13,19 +13,19 @@ describe('Provider 选择', () => {
     ).toEqual({ mode: 'mock', reason: 'external_disabled' });
   });
 
-  it('缺少密钥或地址时回落 mock', () => {
+  it('缺少密钥或地址时明确标记为配置错误，不静默回落 mock', () => {
     expect(
       resolveProviderMode({ externalAiEnabled: true, apiKey: undefined, baseUrl: 'https://x' }),
-    ).toEqual({ mode: 'mock', reason: 'missing_api_key' });
+    ).toEqual({ mode: 'misconfigured', reason: 'missing_api_key' });
     expect(
       resolveProviderMode({ externalAiEnabled: true, apiKey: 'short', baseUrl: 'https://x' }),
-    ).toEqual({ mode: 'mock', reason: 'missing_api_key' });
+    ).toEqual({ mode: 'misconfigured', reason: 'missing_api_key' });
     expect(
       resolveProviderMode({ externalAiEnabled: true, apiKey: 'sk-12345678', baseUrl: undefined }),
-    ).toEqual({ mode: 'mock', reason: 'missing_base_url' });
+    ).toEqual({ mode: 'misconfigured', reason: 'missing_base_url' });
     expect(
       resolveProviderMode({ externalAiEnabled: true, apiKey: 'sk-12345678', baseUrl: 'ftp://x' }),
-    ).toEqual({ mode: 'mock', reason: 'missing_base_url' });
+    ).toEqual({ mode: 'misconfigured', reason: 'missing_base_url' });
   });
 
   it('显式开启且配置完整时才使用外部 Provider', () => {

@@ -5,7 +5,7 @@
  * 其余逻辑（校验、状态机、证据写入、幂等、预算拦截）走真实实现。
  */
 
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createTestDb } from '@/lib/__tests__/helpers/testDb';
 
 process.env.AI_CREDENTIALS_SECRET ??= 'ielts-integration-test-secret';
@@ -20,6 +20,7 @@ const actions = await import('@/lib/actions/tutor');
 const { getAiSessionDetail, getAiAdminData } = await import('@/lib/queries/tutor');
 const { ensurePromptRegistry } = await import('@/lib/ai/registry');
 const { runAiTurn } = await import('@/lib/ai/orchestrator');
+const { MockProvider } = await import('@/lib/ai/provider');
 const { AI_ASSESSMENT_DISCLAIMER_ZH } = await import('@/lib/constants');
 
 const baselineText = 'Last year I go to the beach with my family. We are very happy.';
@@ -35,6 +36,10 @@ beforeAll(async () => {
       sortOrder: 0,
     },
   });
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
 });
 
 afterAll(async () => {
@@ -290,6 +295,55 @@ describe('AI Learning Coach 闭环', () => {
     expect(
       await prisma.retestSchedule.count({ where: { parentEvidenceId: rootId, status: 'PENDING' } }),
     ).toBeGreaterThan(0);
+  });
+
+  it('1–2 级提示泄露答案时 Schema 拒绝，且不写 AI turn', async () => {
+    const start = await actions.startAiSessionAction({
+      mode: 'TUTOR',
+      skill: 'WRITING',
+      objective: '验证提示泄题拦截',
+      targetLevel: 'B1',
+    });
+    expect(start.ok).toBe(true);
+    if (!start.ok) return;
+    const sessionId = start.data.sessionId;
+    const baseline = await actions.submitBaselineAction({
+      sessionId,
+      text: baselineText,
+      clientRequestId: 'it-hint-invalid-baseline',
+    });
+    expect(baseline.ok).toBe(true);
+    expect(
+      (
+        await actions.requestDiagnosisAction({
+          sessionId,
+          clientRequestId: 'it-hint-invalid-diagnosis',
+        })
+      ).ok,
+    ).toBe(true);
+
+    vi.spyOn(MockProvider.prototype, 'complete').mockResolvedValueOnce({
+      ok: true,
+      rawText: '{"hint_level":1,"hint_text":"直接答案是 went。","reveals_answer":true}',
+      json: { hint_level: 1, hint_text: '直接答案是 went。', reveals_answer: true },
+      inputTokens: 10,
+      outputTokens: 5,
+      latencyMs: 1,
+    });
+    const before = await prisma.aILearningTurn.count({ where: { sessionId, kind: 'HINT' } });
+    const result = await actions.requestHintAction({
+      sessionId,
+      clientRequestId: 'it-hint-invalid-0001',
+      level: 1,
+    });
+
+    expect(result.ok).toBe(false);
+    expect(await prisma.aILearningTurn.count({ where: { sessionId, kind: 'HINT' } })).toBe(before);
+    const log = await prisma.aICallLog.findFirstOrThrow({
+      where: { sessionId, status: 'INVALID_OUTPUT' },
+      orderBy: { createdAt: 'desc' },
+    });
+    expect(log.errorCode).toBe('SCHEMA_VALIDATION_ERROR');
   });
 
   it('正预算已用满时拦截调用并留下 BLOCKED 日志（mock 零预算豁免）', async () => {

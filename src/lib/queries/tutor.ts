@@ -198,11 +198,11 @@ export async function getAiUsageData(days = 14) {
   const { dayStart, monthStart } = budgetWindows(new Date(), timeZone);
   const [daily, monthly] = await Promise.all([
     prisma.aICallLog.aggregate({
-      where: { createdAt: { gte: dayStart }, status: { in: ['OK', 'MOCK'] } },
+      where: { createdAt: { gte: dayStart }, estimatedCostUsd: { not: null } },
       _sum: { estimatedCostUsd: true },
     }),
     prisma.aICallLog.aggregate({
-      where: { createdAt: { gte: monthStart }, status: { in: ['OK', 'MOCK'] } },
+      where: { createdAt: { gte: monthStart }, estimatedCostUsd: { not: null } },
       _sum: { estimatedCostUsd: true },
     }),
   ]);
@@ -218,27 +218,50 @@ export async function getAiUsageData(days = 14) {
   const byDate = new Map(
     dates.map((date) => [
       date,
-      { date, calls: 0, inputTokens: 0, outputTokens: 0, costUsd: 0, errors: 0 },
+      {
+        date,
+        calls: 0,
+        inputTokens: 0,
+        outputTokens: 0,
+        costUsd: 0,
+        errors: 0,
+        unknownTokenCalls: 0,
+        unknownCostCalls: 0,
+      },
     ]),
   );
   const byStatus = new Map<string, number>();
   let totalTokens = 0;
   let totalCost = 0;
   let totalLatency = 0;
+  let unknownTokenCalls = 0;
+  let unknownCostCalls = 0;
 
   for (const log of logs) {
     const key = toBusinessDate(log.createdAt, timeZone);
     const bucket = byDate.get(key);
+    const tokensKnown = log.inputTokens !== null && log.outputTokens !== null;
+    const costKnown = log.estimatedCostUsd !== null;
+    if (!tokensKnown) unknownTokenCalls += 1;
+    if (!costKnown) unknownCostCalls += 1;
     if (bucket) {
       bucket.calls += 1;
-      bucket.inputTokens += log.inputTokens;
-      bucket.outputTokens += log.outputTokens;
-      bucket.costUsd = Math.round((bucket.costUsd + log.estimatedCostUsd) * 1_000_000) / 1_000_000;
+      if (tokensKnown) {
+        bucket.inputTokens += log.inputTokens ?? 0;
+        bucket.outputTokens += log.outputTokens ?? 0;
+      } else {
+        bucket.unknownTokenCalls += 1;
+      }
+      if (costKnown) {
+        bucket.costUsd = Math.round((bucket.costUsd + (log.estimatedCostUsd ?? 0)) * 1_000_000) / 1_000_000;
+      } else {
+        bucket.unknownCostCalls += 1;
+      }
       if (!['OK', 'MOCK'].includes(log.status)) bucket.errors += 1;
     }
     byStatus.set(log.status, (byStatus.get(log.status) ?? 0) + 1);
-    totalTokens += log.inputTokens + log.outputTokens;
-    totalCost += log.estimatedCostUsd;
+    if (tokensKnown) totalTokens += (log.inputTokens ?? 0) + (log.outputTokens ?? 0);
+    if (costKnown) totalCost += log.estimatedCostUsd ?? 0;
     totalLatency += log.latencyMs;
   }
 
@@ -256,6 +279,8 @@ export async function getAiUsageData(days = 14) {
     sessionCount,
     totalTokens,
     totalCostUsd: Math.round(totalCost * 1_000_000) / 1_000_000,
+    unknownTokenCalls,
+    unknownCostCalls,
     avgLatencyMs: calls > 0 ? Math.round(totalLatency / calls) : 0,
     errorRate: calls > 0 ? Math.round((errorCalls / calls) * 1000) / 10 : 0,
     budget,

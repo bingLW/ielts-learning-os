@@ -69,7 +69,9 @@ export function addAiUsage(target: StageAiUsage, add: StageAiUsage): void {
 export function materialErrorCodeOf(code: string): string {
   if (code === 'BUDGET_EXCEEDED') return 'BUDGET_EXCEEDED';
   if (code === 'TIMEOUT') return 'PARSE_TIMEOUT';
-  if (code === 'INVALID_OUTPUT') return 'SCHEMA_VALIDATION';
+  if (code === 'INVALID_OUTPUT' || code === 'SCHEMA_VALIDATION_ERROR' || code === 'JSON_PARSE_ERROR') {
+    return 'SCHEMA_VALIDATION';
+  }
   if (code === 'PRECONDITION') return 'SCHEMA_VALIDATION';
   return 'INTERNAL_STORAGE';
 }

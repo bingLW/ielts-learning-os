@@ -152,6 +152,7 @@ export interface AiCompletionRequest {
   temperature: number;
   maxOutputTokens: number;
   timeoutMs: number;
+  signal?: AbortSignal;
   meta: AiPromptMeta;
 }
 
@@ -164,13 +165,29 @@ export interface AiCompletionSuccess {
   latencyMs: number;
 }
 
+export const AI_PROVIDER_ERROR_CODES = [
+  'TIMEOUT',
+  'NETWORK',
+  'RATE_LIMITED',
+  'SERVER_ERROR',
+  'AUTH_ERROR',
+  'MODEL_UNAVAILABLE',
+  'JSON_PARSE_ERROR',
+  'EMPTY_PROVIDER_RESPONSE',
+  'CANCELLED',
+  'INVALID_OUTPUT',
+  'PROVIDER_ERROR',
+] as const;
+export type AiProviderErrorCode = (typeof AI_PROVIDER_ERROR_CODES)[number];
+
 export interface AiCompletionFailure {
   ok: false;
-  code: 'TIMEOUT' | 'NETWORK' | 'PROVIDER_ERROR' | 'INVALID_OUTPUT';
+  code: AiProviderErrorCode;
   message: string;
   latencyMs: number;
-  inputTokens: number;
-  outputTokens: number;
+  inputTokens: number | null;
+  outputTokens: number | null;
+  retryAfterMs?: number;
   rawText?: string;
 }
 
@@ -215,10 +232,9 @@ export interface AiTurnOutcome {
 export type AiTurnFailureCode =
   | 'BLOCKED'
   | 'BUDGET_EXCEEDED'
-  | 'INVALID_OUTPUT'
-  | 'PROVIDER_ERROR'
-  | 'TIMEOUT'
-  | 'NETWORK'
+  | 'EXTERNAL_AI_DISABLED'
+  | 'SCHEMA_VALIDATION_ERROR'
+  | AiProviderErrorCode
   | 'PRECONDITION';
 
 export type AiTurnResult =

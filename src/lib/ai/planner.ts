@@ -178,6 +178,7 @@ export async function suggestCandidateOrder(input: {
   /** 未来几天的预算（`dailyBudgetBlock`）；不传则只有当日。 */
   dailyBudgets?: { date: string; minutes: number; isRestDay: boolean }[];
   timeoutMs?: number;
+  maxOutputTokens?: number;
 }): Promise<
   | {
       ok: true;
@@ -201,6 +202,7 @@ export async function suggestCandidateOrder(input: {
     },
     temperature: 0.2,
     timeoutMs: input.timeoutMs,
+    maxOutputTokens: input.maxOutputTokens,
     logMetadata: { snapshotId: input.snapshotId },
   });
   if (!outcome.ok) {

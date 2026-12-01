@@ -2,7 +2,7 @@
 
 单用户、本地优先的英语学习闭环工作台：按用户当日可用时间与阶段证据生成计划，用数据库计时器把「计划 → 执行 → 记录 → 诊断 → 复习 → 复盘」串成一条闭环。v2.7.2 新增首次使用向导与强制诊断基线门禁，使用动态预算（建议值 60 分钟，可配置为 0 分钟或 1–600 分钟），不把固定 240–300 分钟当成人人适用的门槛；计划、执行与分析统计均由数据库聚合和纯函数计算。v2.7.3 完成生产依赖修复、真实 Provider 冒烟工具、计时与 DST 加固、数据库/备份恢复验证和完整浏览器回归。
 
-> **当前发布状态：NOT READY FOR FIRST USE。** 生产与全量依赖审计均为 0 漏洞；`deepseek-flash` 真实 Provider Smoke Test 已完成 3 次合成文本调用，C1–C7、C9 通过，但 C8 真实故障注入为 `NOT_RUN`，Gate C 为 `DEGRADED`，且尚未批准 Offline Limited Mode。不得把本地 fixture 或未执行项目写成验收通过。放行条件见 `docs/v2.7.3-release-checklist.md`。
+> **当前发布状态：NOT READY FOR FIRST USE。** v2.7.4 已补齐 Provider 错误分类、有限重试、取消/总时限、未知 Token/成本账本和独立 C8 本地故障注入；本轮真实 Provider Smoke 未取得新授权，C-Normal 为 `NOT_RUN_USER_CONSENT_REQUIRED`。本地 fixture 不算真实供应商验收，放行条件见 `docs/v2.7.4-release-checklist.md`。
 
 **v2.0 起支持三条并行学习轨道**，三者分别统计、分别验收，**绝不合并成一个「总能力分」**：
 
@@ -102,7 +102,7 @@ node -v    # 应显示 v22.x
 | --- | --- | --- |
 | 1 | `npm i` → `npx prisma -v` | `@prisma/client` 与 `prisma` 均为 `6.16.2`，不混用 pnpm/yarn |
 | 2 | `npx prisma generate` | 生成与 CLI 同版本的 Prisma Client |
-| 3 | `DATABASE_URL='file:/tmp/new.db' npm run db:install:v272 -- --db /tmp/new.db` | 只接受系统临时目录下不存在或空的目标库；建立 117 张表、写定义型种子并登记 v2.2–v2.7.2 权威迁移 checksum。脚本拒绝真实 `prisma/dev.db` 与任何非空目标 |
+| 3 | `DATABASE_URL='file:/tmp/new.db' npm run db:install:v274 -- --db /tmp/new.db` | 只接受系统临时目录下不存在或空的目标库；建立 117 张表、写定义型种子并登记 v2.2–v2.7.4 权威迁移 checksum。脚本拒绝真实 `prisma/dev.db` 与任何非空目标 |
 | 4 | 设置 `.env` 的 `DATABASE_URL="file:/absolute/path/new.db"` | 明确指向刚安装的数据库，不使用模糊默认值 |
 | 5 | `npm run dev` | Next.js 启动并绑定 `127.0.0.1`；默认端口 3000，可用 `-- -p 3210` 指定端口 |
 
@@ -135,10 +135,12 @@ seed 只写「定义型数据」：用户配置、3 条学习目标、4 个阶�
 | `npm run typecheck:e2e` | 检查 Playwright E2E 源码类型 |
 | `npm run test:e2e:playwright` | 在 `/tmp/ielts-e2e-v272-active` 隔离库运行 E2E-01–10；保存 JSON、日志、截图与 trace |
 | `npm run test:migration:v272` | v2.7.2 纯加法迁移与安全拒绝测试 |
-| `npm run db:install:v272 -- --db /tmp/new.db` | 版本化首次安装；只接受临时目录空库，登记权威迁移 checksum |
+| `npm run test:migration:v274` | v2.7.4 可空计量迁移、历史行保留与安全拒绝测试 |
+| `npm run test:provider:fault` | C8-01～10 本地受控 HTTP 故障注入；不是真实供应商故障 |
+| `npm run db:install:v274 -- --db /tmp/new.db` | 版本化首次安装；只接受临时目录空库，登记至 v2.7.4 的权威迁移 checksum |
 | `npm run db:generate` | 重新生成 Prisma Client |
 | `npx tsx prisma/seed.ts` | 幂等写定义型数据；不写学习记录。已有库升级仍须先备份并走版本化迁移 |
-| `npm run db:push` | **已移除**；临时实验库使用 `npm run db:install:v272 -- --db /tmp/new.db` |
+| `npm run db:push` | **已移除**；临时实验库使用 `npm run db:install:v274 -- --db /tmp/new.db` |
 | `npm run db:reset` | **已移除**；获授权的本地开发库归档重建使用 `npm run db:rebuild:local:v272` |
 | `npm run test:provider:smoke` | 默认输出 `NOT_RUN`；真实外发需双重 opt-in、合成数据与 `/tmp` 隔离库 |
 | `bash scripts/backup.sh` | 生成一份 SQLite 一致性备份并自检（**不需要 Node**，详见 §11） |

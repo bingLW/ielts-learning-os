@@ -32,11 +32,17 @@ const server = createServer(async (req, res) => {
   if (mode === 'unavailable') return send(res, 503, { error: 'fixture provider unavailable' });
   if (mode === 'invalid-json') {
     res.writeHead(200, { 'content-type': 'application/json' });
-    return res.end(JSON.stringify({ choices: [{ message: { content: '{not-json' } }] }));
+    return res.end(JSON.stringify({
+      choices: [{ message: { content: '{not-json' } }],
+      usage: { prompt_tokens: 10, completion_tokens: 5 },
+    }));
   }
   if (mode === 'invalid-schema') {
     const content = JSON.stringify({ estimated_level: 'B1', dimensions: [], confidence: 'ALIEN' });
-    return send(res, 200, { choices: [{ message: { content } }] });
+    return send(res, 200, {
+      choices: [{ message: { content } }],
+      usage: { prompt_tokens: 10, completion_tokens: 5 },
+    });
   }
   if (mode === 'delayed') await new Promise((resolveDelay) => setTimeout(resolveDelay, 800));
   const low = mode === 'low';
@@ -53,7 +59,10 @@ const server = createServer(async (req, res) => {
     limitations: low ? 'Low-confidence synthetic response requiring follow-up.' : 'Synthetic E2E provider response; not a real assessment.',
     needs_follow_up: low,
   });
-  return send(res, 200, { choices: [{ message: { content } }] });
+  return send(res, 200, {
+    choices: [{ message: { content } }],
+    usage: { prompt_tokens: 10, completion_tokens: 5 },
+  });
 });
 
 server.listen(port, '127.0.0.1', () => console.log(`E2E AI fixture listening on ${port}`));

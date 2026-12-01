@@ -5,10 +5,17 @@
  * 只有在设置页显式开启且环境变量提供密钥时才会被选中。
  */
 
+import { AI_MAX_RESPONSE_BYTES } from '@/lib/constants';
 import { estimateTokens } from './meter';
 import { buildMockPayload } from './mock';
 import { redactText } from './privacy';
-import type { AiCompletionRequest, AiCompletionResult, AiProvider } from './types';
+import type {
+  AiCompletionFailure,
+  AiCompletionRequest,
+  AiCompletionResult,
+  AiProvider,
+  AiProviderErrorCode,
+} from './types';
 
 export function extractJsonObject(raw: string): unknown {
   let text = raw.trim();
@@ -24,6 +31,63 @@ export function extractJsonObject(raw: string): unknown {
   }
 }
 
+class ResponseTooLargeError extends Error {}
+
+async function readLimitedText(response: Response, maxBytes: number): Promise<string> {
+  const declaredLength = Number(response.headers.get('content-length') ?? 0);
+  if (declaredLength > maxBytes) {
+    await response.body?.cancel().catch(() => undefined);
+    throw new ResponseTooLargeError(`响应超过 ${maxBytes} 字节上限`);
+  }
+  if (!response.body) return response.text();
+
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => undefined);
+        throw new ResponseTooLargeError(`响应超过 ${maxBytes} 字节上限`);
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  return new TextDecoder().decode(Buffer.concat(chunks));
+}
+
+function retryAfterMs(value: string | null): number | undefined {
+  if (!value) return undefined;
+  const seconds = Number(value);
+  if (Number.isFinite(seconds)) return Math.max(0, Math.floor(seconds * 1000));
+  const timestamp = Date.parse(value);
+  return Number.isNaN(timestamp) ? undefined : Math.max(0, timestamp - Date.now());
+}
+
+function providerError(
+  code: AiProviderErrorCode,
+  message: string,
+  started: number,
+  inputTokens: number | null = null,
+  outputTokens: number | null = null,
+  extra: Partial<Pick<AiCompletionFailure, 'retryAfterMs' | 'rawText'>> = {},
+): AiCompletionFailure {
+  return {
+    ok: false,
+    code,
+    message,
+    latencyMs: Date.now() - started,
+    inputTokens,
+    outputTokens,
+    ...extra,
+  };
+}
+
 export class MockProvider implements AiProvider {
   readonly mode = 'mock' as const;
   readonly provider = 'mock';
@@ -35,6 +99,9 @@ export class MockProvider implements AiProvider {
 
   async complete(request: AiCompletionRequest): Promise<AiCompletionResult> {
     const started = Date.now();
+    if (request.signal?.aborted) {
+      return providerError('CANCELLED', '调用已取消', started);
+    }
     const payload = buildMockPayload(request.kind, request.meta);
     const rawText = JSON.stringify(payload);
     return {
@@ -69,9 +136,14 @@ export class OpenAICompatibleProvider implements AiProvider {
 
   async complete(request: AiCompletionRequest): Promise<AiCompletionResult> {
     const started = Date.now();
+    if (request.signal?.aborted) {
+      return providerError('CANCELLED', '调用已取消', started);
+    }
+
     const controller = new AbortController();
+    const abortFromCaller = () => controller.abort(request.signal?.reason);
+    request.signal?.addEventListener('abort', abortFromCaller, { once: true });
     const timer = setTimeout(() => controller.abort(), request.timeoutMs);
-    const promptText = `${request.system}\n${request.user}`;
 
     try {
       const response = await fetch(`${this.baseUrl}/chat/completions`, {
@@ -93,39 +165,93 @@ export class OpenAICompatibleProvider implements AiProvider {
         signal: controller.signal,
       });
 
-      const latencyMs = Date.now() - started;
       if (!response.ok) {
-        const body = redactText((await response.text()).slice(0, 200));
-        return {
-          ok: false,
-          code: 'PROVIDER_ERROR',
-          message: `Provider 返回 ${response.status}：${body}`,
-          latencyMs,
-          inputTokens: estimateTokens(promptText),
-          outputTokens: 0,
-        };
+        let body = '';
+        try {
+          body = redactText(await readLimitedText(response, 4096));
+        } catch (error) {
+          body = error instanceof ResponseTooLargeError ? '[响应体过大]' : '[响应体读取失败]';
+        }
+        const retryAfter = retryAfterMs(response.headers.get('retry-after'));
+        const code: AiProviderErrorCode =
+          response.status === 401 || response.status === 403
+            ? 'AUTH_ERROR'
+            : response.status === 404
+              ? 'MODEL_UNAVAILABLE'
+              : response.status === 429
+                ? 'RATE_LIMITED'
+                : response.status >= 500 && response.status <= 599
+                  ? 'SERVER_ERROR'
+                  : 'PROVIDER_ERROR';
+        return providerError(
+          code,
+          `Provider 返回 ${response.status}：${body.slice(0, 200)}`,
+          started,
+          null,
+          null,
+          retryAfter === undefined ? {} : { retryAfterMs: retryAfter },
+        );
       }
 
-      const body = (await response.json()) as {
-        choices?: Array<{ message?: { content?: string } }>;
-        usage?: { prompt_tokens?: number; completion_tokens?: number };
+      const responseText = await readLimitedText(response, AI_MAX_RESPONSE_BYTES);
+      if (!responseText.trim()) {
+        return providerError('EMPTY_PROVIDER_RESPONSE', 'Provider 返回空响应体', started);
+      }
+      let body: unknown;
+      try {
+        body = JSON.parse(responseText);
+      } catch {
+        return providerError('JSON_PARSE_ERROR', 'Provider 响应不是合法 JSON', started);
+      }
+      if (!body || typeof body !== 'object' || Array.isArray(body)) {
+        return providerError('JSON_PARSE_ERROR', 'Provider 响应 JSON 结构无效', started);
+      }
+
+      const envelope = body as {
+        choices?: Array<{ message?: { content?: unknown } }>;
+        usage?: { prompt_tokens?: unknown; completion_tokens?: unknown };
       };
-      const content = body.choices?.[0]?.message?.content ?? '';
-      const inputTokens = body.usage?.prompt_tokens ?? estimateTokens(promptText);
-      const outputTokens =
-        body.usage?.completion_tokens ?? estimateTokens(content);
+      const content = envelope.choices?.[0]?.message?.content;
+      if (content === undefined || content === null || content === '') {
+        return providerError('EMPTY_PROVIDER_RESPONSE', 'Provider 返回空响应', started);
+      }
+      if (typeof content !== 'string') {
+        return providerError('PROVIDER_ERROR', 'Provider 响应 content 类型无效', started);
+      }
+      if (!content.trim()) {
+        return providerError('EMPTY_PROVIDER_RESPONSE', 'Provider 返回空内容', started);
+      }
+
+      const inputTokens = envelope.usage?.prompt_tokens;
+      const outputTokens = envelope.usage?.completion_tokens;
+      if (
+        typeof inputTokens !== 'number' ||
+        !Number.isInteger(inputTokens) ||
+        inputTokens < 0 ||
+        typeof outputTokens !== 'number' ||
+        !Number.isInteger(outputTokens) ||
+        outputTokens < 0
+      ) {
+        return providerError(
+          'PROVIDER_ERROR',
+          'Provider 未返回可确认的 Token usage',
+          started,
+          null,
+          null,
+          { rawText: content.slice(0, 2000) },
+        );
+      }
 
       const json = extractJsonObject(content);
       if (json === null) {
-        return {
-          ok: false,
-          code: 'INVALID_OUTPUT',
-          message: '模型返回内容不是合法 JSON 对象',
-          latencyMs: Date.now() - started,
+        return providerError(
+          'JSON_PARSE_ERROR',
+          '模型返回内容不是合法 JSON 对象',
+          started,
           inputTokens,
           outputTokens,
-          rawText: content.slice(0, 2000),
-        };
+          { rawText: content.slice(0, 2000) },
+        );
       }
       return {
         ok: true,
@@ -136,20 +262,23 @@ export class OpenAICompatibleProvider implements AiProvider {
         latencyMs: Date.now() - started,
       };
     } catch (error) {
-      const latencyMs = Date.now() - started;
-      const aborted = error instanceof Error && error.name === 'AbortError';
-      return {
-        ok: false,
-        code: aborted ? 'TIMEOUT' : 'NETWORK',
-        message: aborted
-          ? `请求超过 ${request.timeoutMs}ms 被中止`
-          : `网络请求失败：${redactText(String(error)).slice(0, 200)}`,
-        latencyMs,
-        inputTokens: estimateTokens(promptText),
-        outputTokens: 0,
-      };
+      if (request.signal?.aborted) {
+        return providerError('CANCELLED', '调用已取消', started);
+      }
+      if (controller.signal.aborted) {
+        return providerError('TIMEOUT', `请求超过 ${request.timeoutMs}ms 被中止`, started);
+      }
+      if (error instanceof ResponseTooLargeError) {
+        return providerError('PROVIDER_ERROR', error.message, started);
+      }
+      return providerError(
+        'NETWORK',
+        `网络请求失败：${redactText(String(error)).slice(0, 200)}`,
+        started,
+      );
     } finally {
       clearTimeout(timer);
+      request.signal?.removeEventListener('abort', abortFromCaller);
     }
   }
 }

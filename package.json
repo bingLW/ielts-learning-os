@@ -1,6 +1,6 @@
 {
   "name": "ielts-learning-os",
-  "version": "2.7.3",
+  "version": "2.7.4",
   "private": true,
   "description": "IELTS Learning OS — 单用户英语学习闭环工作台",
   "scripts": {
@@ -13,6 +13,8 @@
     "test:backup": "node --test scripts/__tests__/backup-bundle.test.mjs && vitest run src/lib/__tests__/backupRestore.integration.test.ts",
     "test:backup:scripts": "node --test scripts/__tests__/backup-bundle.test.mjs",
     "test:migration:v272": "node --test scripts/__tests__/v272-migration.test.mjs",
+    "test:migration:v274": "node --test scripts/__tests__/v274-migration.test.mjs",
+    "test:provider:fault": "vitest run src/lib/ai/__tests__/c8-fault.integration.test.ts",
     "backup:drill": "node scripts/backup-restore-drill.mjs",
     "test:e2e": "tsx scripts/e2e-v21.mts && tsx scripts/e2e-v22.mts && tsx scripts/e2e-v23.mts && vitest run src/lib/actions/__tests__/tutor.integration.test.ts src/lib/actions/__tests__/diagnostics.integration.test.ts",
     "test:provider:smoke": "tsx scripts/provider-smoke.mts",
@@ -22,6 +24,7 @@
     "db:generate": "prisma generate",
     "db:install:v271": "tsx scripts/install-v271.mts",
     "db:install:v272": "tsx scripts/install-v272.mts",
+    "db:install:v274": "tsx scripts/install-v274.mts",
     "db:rebuild:local:v272": "tsx scripts/install-v272.mts --rebuild-local-dev --confirm-discard-local-dev",
     "typecheck": "tsc --noEmit",
     "typecheck:test": "tsc -p tsconfig.test.json --noEmit",

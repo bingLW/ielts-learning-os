@@ -23,7 +23,7 @@ export default async function AiUsagePage() {
         <div>
           <h1 className="text-lg font-semibold text-ink">AI Usage Dashboard</h1>
           <p className="text-xs text-inkMuted">
-            最近 {data.days} 天调用次数、Token、估算成本、时延与错误率。Token 为估算值（字符数 / 3）。
+            最近 {data.days} 天调用次数、已确认 Token、已确认估算成本、时延与错误率；未知值不计入合计。
           </p>
         </div>
         <Link className={buttonClass('ghost', 'sm')} href="/ai-coach">
@@ -33,11 +33,16 @@ export default async function AiUsagePage() {
 
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
         <StatTile label="调用次数" value={data.calls} hint={`会话总数 ${data.sessionCount}`} tone="plan" />
-        <StatTile label="Token（输入+输出）" value={data.totalTokens.toLocaleString()} tone="neutral" />
         <StatTile
-          label="估算成本"
+          label="Token（输入+输出）"
+          value={data.totalTokens.toLocaleString()}
+          hint={data.unknownTokenCalls > 0 ? `${data.unknownTokenCalls} 次调用 usage 未知` : '全部来自已确认 usage'}
+          tone="neutral"
+        />
+        <StatTile
+          label="已确认估算成本"
           value={`$${data.totalCostUsd.toFixed(4)}`}
-          hint="模拟调用成本为 0"
+          hint={data.unknownCostCalls > 0 ? `${data.unknownCostCalls} 次调用成本未知` : '模拟调用成本为 0'}
           tone="output"
         />
         <StatTile
@@ -107,7 +112,10 @@ export default async function AiUsagePage() {
                 />
               </div>
               <span className="w-40 shrink-0 text-right text-inkMuted tabular">
-                {item.calls} 次 · {item.inputTokens + item.outputTokens} tok · ${item.costUsd.toFixed(4)}
+                {item.calls} 次 · {item.inputTokens + item.outputTokens} tok
+                {item.unknownTokenCalls > 0 ? `（${item.unknownTokenCalls} 次未知）` : ''} · $
+                {item.costUsd.toFixed(4)}
+                {item.unknownCostCalls > 0 ? `（${item.unknownCostCalls} 次未知）` : ''}
               </span>
             </div>
           ))}
@@ -154,9 +162,15 @@ export default async function AiUsagePage() {
                       <td className="py-1 pr-2" title={log.errorCode ?? undefined}>
                         {AI_TURN_STATUS_LABELS_ZH[log.status] ?? log.status}
                       </td>
-                      <td className="py-1 pr-2 tabular">{log.inputTokens + log.outputTokens}</td>
+                      <td className="py-1 pr-2 tabular">
+                        {log.inputTokens === null || log.outputTokens === null
+                          ? '未知'
+                          : log.inputTokens + log.outputTokens}
+                      </td>
                       <td className="py-1 pr-2 tabular">{log.latencyMs} ms</td>
-                      <td className="py-1 tabular">${log.estimatedCostUsd.toFixed(4)}</td>
+                      <td className="py-1 tabular">
+                        {log.estimatedCostUsd === null ? '未知' : `$${log.estimatedCostUsd.toFixed(4)}`}
+                      </td>
                     </tr>
                   ))}
                 </tbody>

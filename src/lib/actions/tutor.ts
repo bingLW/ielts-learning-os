@@ -200,7 +200,7 @@ export async function startAiSessionAction(
   ActionResult<{
     sessionId: string;
     taskReady: boolean;
-    providerMode: 'mock' | 'external';
+    providerMode: 'mock' | 'external' | 'misconfigured';
     warning?: string;
   }>
 > {

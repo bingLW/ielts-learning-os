@@ -18,6 +18,8 @@ import {
   AI_DEFAULT_TIMEOUT_MS,
   AI_MAX_OUTPUT_TOKENS,
   AI_MAX_RETRIES,
+  AI_MAX_RETRY_BACKOFF_MS,
+  AI_MAX_TOTAL_TIMEOUT_MS,
   FLOAT_EPSILON,
 } from '@/lib/constants';
 import { createProvider, loadEngineConfig } from './config';
@@ -38,9 +40,12 @@ import {
 import {
   AI_PROMPT_KEY_BY_KIND,
   type AiCallStatus,
+  type AiCompletionFailure,
+  type AiCompletionResult,
   type AiPromptKind,
   type AiProvider,
   type AiPromptMeta,
+  type AiProviderErrorCode,
   type AiTurnFailureCode,
   type AiTurnKindRef,
   type AiTurnResult,
@@ -54,6 +59,10 @@ export interface RunAiTurnInput {
   meta: AiPromptMeta;
   clientRequestId: string;
   aidLevel?: string | null;
+  timeoutMs?: number;
+  totalTimeoutMs?: number;
+  maxAttempts?: number;
+  signal?: AbortSignal;
 }
 
 /**
@@ -70,6 +79,9 @@ export interface RunAiCompletionInput {
   temperature?: number;
   maxOutputTokens?: number;
   timeoutMs?: number;
+  totalTimeoutMs?: number;
+  maxAttempts?: number;
+  signal?: AbortSignal;
   /** 材料域费用归属（`AICallLog.materialId` / `materialJobId`，ADR-06 Q5）。 */
   attribution?: { materialId?: string; materialJobId?: string };
   /** 教学回合归属；材料域不传。 */
@@ -198,8 +210,52 @@ export function renderAiText(kind: AiPromptKind, data: unknown): string {
 
 function failureStatus(code: string): AiCallStatus {
   if (code === 'TIMEOUT') return 'TIMEOUT';
-  if (code === 'INVALID_OUTPUT') return 'INVALID_OUTPUT';
+  if (code === 'INVALID_OUTPUT' || code === 'SCHEMA_VALIDATION_ERROR' || code === 'JSON_PARSE_ERROR') {
+    return 'INVALID_OUTPUT';
+  }
   return 'ERROR';
+}
+
+function isRetryableProviderError(code: AiProviderErrorCode): boolean {
+  return code === 'TIMEOUT' || code === 'NETWORK' || code === 'RATE_LIMITED' || code === 'SERVER_ERROR';
+}
+
+function sleepWithSignal(ms: number, signal: AbortSignal): Promise<boolean> {
+  if (signal.aborted) return Promise.resolve(false);
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', onAbort);
+      resolve(true);
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      signal.removeEventListener('abort', onAbort);
+      resolve(false);
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+function cancelledFailure(): AiCompletionFailure {
+  return {
+    ok: false,
+    code: 'CANCELLED',
+    message: '调用已取消',
+    latencyMs: 0,
+    inputTokens: null,
+    outputTokens: null,
+  };
+}
+
+function timeoutFailure(timeoutMs: number): AiCompletionFailure {
+  return {
+    ok: false,
+    code: 'TIMEOUT',
+    message: `调用超过总时限 ${timeoutMs}ms 被中止`,
+    latencyMs: timeoutMs,
+    inputTokens: null,
+    outputTokens: null,
+  };
 }
 
 interface BudgetReservation {
@@ -210,8 +266,8 @@ type BudgetPreflight =
   | { ok: true; reservation: BudgetReservation | null }
   | {
       ok: false;
-      code: 'PRECONDITION' | 'BUDGET_EXCEEDED';
-      errorCode: 'EXTERNAL_AI_CONSENT_REQUIRED' | 'BUDGET_EXCEEDED';
+      code: 'PRECONDITION' | 'BUDGET_EXCEEDED' | 'EXTERNAL_AI_DISABLED';
+      errorCode: 'EXTERNAL_AI_CONSENT_REQUIRED' | 'EXTERNAL_AI_DISABLED' | 'BUDGET_EXCEEDED';
       message: string;
       dailyPercent: number;
     };
@@ -225,11 +281,11 @@ async function aggregateSpend(
 ): Promise<{ dailyUsd: number; monthlyUsd: number }> {
   // 交互事务（尤其 SQLite connection_limit=1）内顺序查询，避免并发占满连接池。
   const daily = await prisma.aICallLog.aggregate({
-    where: { createdAt: { gte: dayStart }, status: { in: ['OK', 'MOCK'] } },
+    where: { createdAt: { gte: dayStart }, estimatedCostUsd: { not: null } },
     _sum: { estimatedCostUsd: true },
   });
   const monthly = await prisma.aICallLog.aggregate({
-    where: { createdAt: { gte: monthStart }, status: { in: ['OK', 'MOCK'] } },
+    where: { createdAt: { gte: monthStart }, estimatedCostUsd: { not: null } },
     _sum: { estimatedCostUsd: true },
   });
   return {
@@ -250,6 +306,7 @@ async function preflightBudget(input: {
   system: string;
   user: string;
   maxOutputTokens: number;
+  maxAttempts: number;
   prices: { inputPricePerMtok: number; outputPricePerMtok: number };
 }): Promise<BudgetPreflight> {
   const now = new Date();
@@ -260,7 +317,7 @@ async function preflightBudget(input: {
         input.user,
         input.maxOutputTokens,
         input.prices,
-      )
+      ) * input.maxAttempts
     : 0;
 
   // mock 零费用、无同意门槛；旧的正预算治理仍保留，但 0 预算不得阻断 mock。
@@ -300,6 +357,15 @@ async function preflightBudget(input: {
         }
         if (!setting) {
           throw new Error('外部 AI 已启用，但 AIEngineSetting 不存在');
+        }
+        if (!setting.externalAiEnabled) {
+          return {
+            ok: false as const,
+            code: 'EXTERNAL_AI_DISABLED' as const,
+            errorCode: 'EXTERNAL_AI_DISABLED' as const,
+            message: '外部 AI 已在预占检查前关闭；本次调用被拦截。',
+            dailyPercent: 0,
+          };
         }
 
         const spend = await aggregateSpend(tx, dayStart, monthStart);
@@ -376,6 +442,10 @@ export async function runAiCompletion(
   input: RunAiCompletionInput,
 ): Promise<AiCompletionOutcome> {
   const { prisma, promptKind, meta } = input;
+  const callStarted = Date.now();
+  if (input.signal?.aborted) {
+    return { ok: false, code: 'CANCELLED', message: '调用已取消' };
+  }
   const attribution = input.attribution;
   /** 三条日志路径共用的归属字段（教学=sessionId；材料=materialId/materialJobId）。 */
   const ownership = {
@@ -399,11 +469,39 @@ export async function runAiCompletion(
   // 外发边界统一脱敏；mock 保留原片段以维持既有确定性行为。
   const system = external ? redactText(rendered.system) : rendered.system;
   const user = external ? redactText(rendered.user) : rendered.user;
+  const correlationId = randomUUID();
+  let requestId = correlationId;
+  if (config.providerMode === 'misconfigured') {
+    const logId = await settleCall(prisma, null, {
+      ...ownership,
+      provider: config.modelConfig.provider,
+      model: config.modelConfig.model,
+      promptVersionId: promptVersion.versionId,
+      requestId,
+      latencyMs: Date.now() - callStarted,
+      status: 'BLOCKED',
+      errorCode: 'PROVIDER_NOT_CONFIGURED',
+      redactedMetadataJson: JSON.stringify(redactMetadata({
+        ...input.logMetadata,
+        kind: promptKind,
+        providerReason: config.providerReason,
+      })),
+    });
+    return {
+      ok: false,
+      code: 'PRECONDITION',
+      message: '外部 AI 已启用，但 Provider 凭据或地址配置不完整；本次调用未发送。',
+      logId,
+    };
+  }
   const maxOutputTokens = Math.max(
     0,
     Math.floor(input.maxOutputTokens ?? AI_MAX_OUTPUT_TOKENS),
   );
-  const requestId = randomUUID();
+  const maxAttempts = Math.min(
+    AI_MAX_RETRIES + 1,
+    Math.max(1, Math.floor(input.maxAttempts ?? AI_MAX_RETRIES + 1)),
+  );
   const preflight = await preflightBudget({
     prisma,
     external,
@@ -412,6 +510,7 @@ export async function runAiCompletion(
     system,
     user,
     maxOutputTokens,
+    maxAttempts,
     prices: config.modelConfig,
   });
 
@@ -443,8 +542,21 @@ export async function runAiCompletion(
 
   const reservation = preflight.reservation;
   let provider: AiProvider | undefined;
+  let attempts = 0;
   try {
     provider = createProvider(config);
+    const isMock = provider.mode === 'mock';
+    const perAttemptTimeoutMs = Math.max(1, input.timeoutMs ?? AI_DEFAULT_TIMEOUT_MS);
+    const totalTimeoutMs = Math.min(
+      AI_MAX_TOTAL_TIMEOUT_MS,
+      Math.max(1, input.totalTimeoutMs ?? AI_MAX_TOTAL_TIMEOUT_MS),
+    );
+    const deadline = callStarted + totalTimeoutMs;
+    const deadlineController = new AbortController();
+    const abortFromCaller = () => deadlineController.abort(input.signal?.reason);
+    input.signal?.addEventListener('abort', abortFromCaller, { once: true });
+    if (input.signal?.aborted) abortFromCaller();
+    const deadlineTimer = setTimeout(() => deadlineController.abort(), totalTimeoutMs);
     const request = {
       kind: promptKind,
       system,
@@ -452,21 +564,101 @@ export async function runAiCompletion(
       temperature:
         input.temperature ?? (promptKind === 'assessment' ? 0.1 : 0.4),
       maxOutputTokens,
-      timeoutMs: input.timeoutMs ?? AI_DEFAULT_TIMEOUT_MS,
+      timeoutMs: perAttemptTimeoutMs,
       meta,
     };
+    const costFor = (inputTokens: number | null, outputTokens: number | null): number | null => {
+      if (isMock) return 0;
+      if (inputTokens === null || outputTokens === null) return null;
+      return estimateCostUsd(inputTokens, outputTokens, {
+        inputPricePerMtok: config.modelConfig.inputPricePerMtok,
+        outputPricePerMtok: config.modelConfig.outputPricePerMtok,
+      });
+    };
 
-    let completion = await provider.complete(request);
-    let attempts = 1;
-    while (
-      !completion.ok &&
-      (completion.code === 'TIMEOUT' || completion.code === 'NETWORK') &&
-      attempts <= AI_MAX_RETRIES
-    ) {
-      attempts += 1;
-      completion = await provider.complete(request);
+    let completion: AiCompletionResult = cancelledFailure();
+    try {
+      while (attempts < maxAttempts) {
+        if (input.signal?.aborted) {
+          completion = cancelledFailure();
+          break;
+        }
+        const remainingMs = deadline - Date.now();
+        if (remainingMs <= 0) {
+          completion = timeoutFailure(totalTimeoutMs);
+          break;
+        }
+
+        attempts += 1;
+        requestId = randomUUID();
+        completion = await provider.complete({
+          ...request,
+          timeoutMs: Math.max(1, Math.min(perAttemptTimeoutMs, remainingMs)),
+          signal: deadlineController.signal,
+        });
+        if (completion.ok) break;
+        if (input.signal?.aborted) {
+          completion = cancelledFailure();
+          break;
+        }
+        if (completion.code === 'CANCELLED') {
+          // Provider 只会因内部 signal 返回 CANCELLED；调用方取消已在上方处理，这里必然是全局 deadline。
+          completion = timeoutFailure(totalTimeoutMs);
+          break;
+        }
+
+        const willRetry =
+          isRetryableProviderError(completion.code) && attempts < maxAttempts;
+        if (!willRetry) break;
+
+        await settleCall(prisma, null, {
+          ...ownership,
+          provider: provider.provider,
+          model: provider.model,
+          promptVersionId: promptVersion.versionId,
+          requestId,
+          latencyMs: completion.latencyMs,
+          inputTokens: completion.inputTokens,
+          outputTokens: completion.outputTokens,
+          estimatedCostUsd: costFor(completion.inputTokens, completion.outputTokens),
+          status: failureStatus(completion.code),
+          errorCode: completion.code,
+          redactedMetadataJson: JSON.stringify(
+            redactMetadata({
+              ...input.logMetadata,
+              kind: promptKind,
+              correlationId,
+              attempt: attempts,
+              attempts,
+              willRetry: true,
+              retryAfterMs: completion.retryAfterMs,
+              message: completion.message,
+            }),
+          ),
+        });
+
+        const delayMs = Math.min(
+          AI_MAX_RETRY_BACKOFF_MS,
+          completion.retryAfterMs ?? 100 * 2 ** (attempts - 1),
+          Math.max(0, deadline - Date.now()),
+        );
+        if (delayMs > 0 && !(await sleepWithSignal(delayMs, deadlineController.signal))) {
+          completion = input.signal?.aborted
+            ? cancelledFailure()
+            : timeoutFailure(totalTimeoutMs);
+          break;
+        }
+        if (Date.now() >= deadline) {
+          completion = timeoutFailure(totalTimeoutMs);
+          break;
+        }
+      }
+    } finally {
+      clearTimeout(deadlineTimer);
+      input.signal?.removeEventListener('abort', abortFromCaller);
     }
 
+    const totalLatencyMs = Date.now() - callStarted;
     if (!completion.ok) {
       const logId = await settleCall(prisma, reservation, {
         ...ownership,
@@ -474,16 +666,17 @@ export async function runAiCompletion(
         model: provider.model,
         promptVersionId: promptVersion.versionId,
         requestId,
-        latencyMs: completion.latencyMs,
+        latencyMs: totalLatencyMs,
         inputTokens: completion.inputTokens,
         outputTokens: completion.outputTokens,
-        estimatedCostUsd: 0,
+        estimatedCostUsd: costFor(completion.inputTokens, completion.outputTokens),
         status: failureStatus(completion.code),
         errorCode: completion.code,
         redactedMetadataJson: JSON.stringify(
           redactMetadata({
             ...input.logMetadata,
             kind: promptKind,
+            correlationId,
             attempts,
             message: completion.message,
             objective: meta.objective,
@@ -499,13 +692,10 @@ export async function runAiCompletion(
     }
 
     const parsed = parseStructured(promptKind, completion.json);
-    const isMock = provider.mode === 'mock';
-    const cost = isMock
-      ? 0
-      : estimateCostUsd(completion.inputTokens, completion.outputTokens, {
-          inputPricePerMtok: config.modelConfig.inputPricePerMtok,
-          outputPricePerMtok: config.modelConfig.outputPricePerMtok,
-        });
+    const cost = costFor(completion.inputTokens, completion.outputTokens);
+    if (cost === null) {
+      throw new Error('成功响应缺少可确认的 Token usage');
+    }
 
     if (!parsed.ok) {
       const logId = await settleCall(prisma, reservation, {
@@ -514,17 +704,23 @@ export async function runAiCompletion(
         model: provider.model,
         promptVersionId: promptVersion.versionId,
         requestId,
-        latencyMs: completion.latencyMs,
+        latencyMs: totalLatencyMs,
         inputTokens: completion.inputTokens,
         outputTokens: completion.outputTokens,
         estimatedCostUsd: cost,
         status: 'INVALID_OUTPUT',
-        errorCode: 'SCHEMA_VALIDATION',
+        errorCode: 'SCHEMA_VALIDATION_ERROR',
         redactedMetadataJson: JSON.stringify(
-          redactMetadata({ ...input.logMetadata, kind: promptKind, error: parsed.error }),
+          redactMetadata({
+            ...input.logMetadata,
+            kind: promptKind,
+            correlationId,
+            attempts,
+            error: parsed.error,
+          }),
         ),
       });
-      return { ok: false, code: 'INVALID_OUTPUT', message: parsed.error, logId };
+      return { ok: false, code: 'SCHEMA_VALIDATION_ERROR', message: parsed.error, logId };
     }
 
     const status: AiCallStatus = isMock ? 'MOCK' : 'OK';
@@ -534,7 +730,7 @@ export async function runAiCompletion(
       model: provider.model,
       promptVersionId: promptVersion.versionId,
       requestId,
-      latencyMs: completion.latencyMs,
+      latencyMs: totalLatencyMs,
       inputTokens: completion.inputTokens,
       outputTokens: completion.outputTokens,
       estimatedCostUsd: cost,
@@ -544,6 +740,7 @@ export async function runAiCompletion(
         redactMetadata({
           ...input.logMetadata,
           kind: promptKind,
+          correlationId,
           mode: meta.mode,
           skill: meta.skill,
           attempts,
@@ -563,7 +760,7 @@ export async function runAiCompletion(
       requestId,
       inputTokens: completion.inputTokens,
       outputTokens: completion.outputTokens,
-      latencyMs: completion.latencyMs,
+      latencyMs: totalLatencyMs,
       estimatedCostUsd: cost,
     };
   } catch (error) {
@@ -575,11 +772,17 @@ export async function runAiCompletion(
       model: provider?.model ?? config.modelConfig.model,
       promptVersionId: promptVersion.versionId,
       requestId,
-      latencyMs: 0,
+      latencyMs: Date.now() - callStarted,
       status: 'ERROR',
       errorCode: 'PROVIDER_ERROR',
       redactedMetadataJson: JSON.stringify(
-        redactMetadata({ ...input.logMetadata, kind: promptKind, message }),
+        redactMetadata({
+          ...input.logMetadata,
+          kind: promptKind,
+          correlationId,
+          attempts,
+          message,
+        }),
       ),
     });
     return {
@@ -593,6 +796,9 @@ export async function runAiCompletion(
 
 export async function runAiTurn(input: RunAiTurnInput): Promise<AiTurnResult> {
   const { prisma, sessionId, promptKind, meta, clientRequestId } = input;
+  if (input.signal?.aborted) {
+    return { ok: false, code: 'CANCELLED', message: '调用已取消' };
+  }
 
   const existing = await prisma.aILearningTurn.findUnique({
     where: { sessionId_clientRequestId: { sessionId, clientRequestId } },
@@ -633,7 +839,16 @@ export async function runAiTurn(input: RunAiTurnInput): Promise<AiTurnResult> {
   }
 
   // ── 会话无关的核心调用（预算/提示词/Provider/重试/校验/记账） ──────────
-  const outcome = await runAiCompletion({ prisma, sessionId, promptKind, meta });
+  const outcome = await runAiCompletion({
+    prisma,
+    sessionId,
+    promptKind,
+    meta,
+    timeoutMs: input.timeoutMs,
+    totalTimeoutMs: input.totalTimeoutMs,
+    maxAttempts: input.maxAttempts,
+    signal: input.signal,
+  });
   if (!outcome.ok) {
     return { ok: false, code: outcome.code, message: outcome.message };
   }

@@ -1,5 +1,6 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createTestDb } from '@/lib/__tests__/helpers/testDb';
+import { AI_MAX_RETRIES } from '@/lib/constants';
 import { estimateMaxCallCostUsd } from '../meter';
 import { redactText } from '../privacy';
 import { buildMockPayload } from '../mock';
@@ -14,6 +15,7 @@ const { prisma, cleanup } = await createTestDb();
 const { runAiCompletion } = await import('../orchestrator');
 const { ensurePromptRegistry } = await import('../registry');
 const { OpenAICompatibleProvider } = await import('../provider');
+const aiConfig = await import('../config');
 
 const META: AiPromptMeta = {
   mode: 'TUTOR',
@@ -201,19 +203,26 @@ describe('v2.7.1 外发同意与预算安全', () => {
     }
   });
 
-  it('Provider 失败时原子释放预占并保留一条 append-only 日志', async () => {
+  it('Provider 503 有限重试后原子释放预占，并保留每次 attempt 日志', async () => {
     await configureExternal(true);
     vi.stubGlobal('fetch', vi.fn(async () => new Response('provider unavailable', { status: 503 })));
 
     const result = await completion();
     expect(result.ok).toBe(false);
     if (result.ok) return;
-    expect(result.code).toBe('PROVIDER_ERROR');
+    expect(result.code).toBe('SERVER_ERROR');
     expect(await reservedUsd()).toBe(0);
-    expect(await prisma.aICallLog.count()).toBe(1);
+    const logs = await prisma.aICallLog.findMany({ orderBy: { createdAt: 'asc' } });
+    expect(logs).toHaveLength(2);
+    expect(logs.every((log) => log.errorCode === 'SERVER_ERROR')).toBe(true);
+    expect(logs.every((log) => log.estimatedCostUsd === null)).toBe(true);
+    expect(new Set(logs.map((log) => log.requestId)).size).toBe(2);
   });
 
-  it.each([429, 404])('Provider HTTP %i 失败时释放预占并记录错误，不回退 Mock', async (status) => {
+  it.each([
+    { status: 429, code: 'RATE_LIMITED', calls: 2 },
+    { status: 404, code: 'MODEL_UNAVAILABLE', calls: 1 },
+  ])('Provider HTTP $status 返回 $code，不回退 Mock', async ({ status, code, calls }) => {
     await configureExternal(true);
     const fetchMock = vi.fn(async () => new Response('unavailable sk-abcdefgh12345678', { status }));
     vi.stubGlobal('fetch', fetchMock);
@@ -221,18 +230,18 @@ describe('v2.7.1 外发同意与预算安全', () => {
     const result = await completion();
     expect(result.ok).toBe(false);
     if (result.ok) return;
-    expect(result.code).toBe('PROVIDER_ERROR');
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(result.code).toBe(code);
+    expect(fetchMock).toHaveBeenCalledTimes(calls);
     expect(await reservedUsd()).toBe(0);
     const log = await prisma.aICallLog.findUniqueOrThrow({ where: { id: result.logId! } });
-    expect(log).toMatchObject({ status: 'ERROR', errorCode: 'PROVIDER_ERROR' });
+    expect(log).toMatchObject({ status: 'ERROR', errorCode: code });
     expect(log.redactedMetadataJson).not.toContain('sk-abcdefgh12345678');
   });
 
   it('Provider 返回非法 JSON 时标记 INVALID_OUTPUT，释放预占且不回退 Mock', async () => {
     await configureExternal(true);
     const fetchMock = vi.fn(async () => new Response(
-      JSON.stringify({ choices: [{ message: { content: 'not json' } }] }),
+      JSON.stringify({ choices: [{ message: { content: 'not json' } }], usage: { prompt_tokens: 10, completion_tokens: 5 } }),
       { status: 200 },
     ));
     vi.stubGlobal('fetch', fetchMock);
@@ -240,30 +249,41 @@ describe('v2.7.1 外发同意与预算安全', () => {
     const result = await completion();
     expect(result.ok).toBe(false);
     if (result.ok) return;
-    expect(result.code).toBe('INVALID_OUTPUT');
+    expect(result.code).toBe('JSON_PARSE_ERROR');
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(await reservedUsd()).toBe(0);
     const log = await prisma.aICallLog.findUniqueOrThrow({ where: { id: result.logId! } });
-    expect(log).toMatchObject({ status: 'INVALID_OUTPUT', errorCode: 'INVALID_OUTPUT' });
+    expect(log).toMatchObject({ status: 'INVALID_OUTPUT', errorCode: 'JSON_PARSE_ERROR' });
+    expect(log.estimatedCostUsd).not.toBeNull();
   });
 
   it('Provider 超时重试后释放预占，错误状态为 TIMEOUT', async () => {
     await configureExternal(true);
-    const fetchMock = vi.fn(async () => {
-      const error = new Error('aborted');
-      error.name = 'AbortError';
-      throw error;
-    });
+    const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => new Promise<Response>((_resolve, reject) => {
+      init?.signal?.addEventListener('abort', () => {
+        const error = new Error('aborted');
+        error.name = 'AbortError';
+        reject(error);
+      }, { once: true });
+    }));
     vi.stubGlobal('fetch', fetchMock);
 
-    const result = await completion();
+    const result = await runAiCompletion({
+      prisma,
+      promptKind: 'hint',
+      meta: META,
+      maxOutputTokens: 100,
+      timeoutMs: 5,
+    });
     expect(result.ok).toBe(false);
     if (result.ok) return;
     expect(result.code).toBe('TIMEOUT');
     expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(await reservedUsd()).toBe(0);
-    const log = await prisma.aICallLog.findUniqueOrThrow({ where: { id: result.logId! } });
-    expect(log).toMatchObject({ status: 'TIMEOUT', errorCode: 'TIMEOUT' });
+    const logs = await prisma.aICallLog.findMany({ orderBy: { createdAt: 'asc' } });
+    expect(logs).toHaveLength(2);
+    expect(logs.every((log) => log.status === 'TIMEOUT' && log.errorCode === 'TIMEOUT')).toBe(true);
+    expect(new Set(logs.map((log) => log.requestId)).size).toBe(2);
   });
 
   it('Provider 抛异常时释放预占，错误摘要脱敏', async () => {
@@ -282,6 +302,153 @@ describe('v2.7.1 外发同意与预算安全', () => {
     expect(log.redactedMetadataJson).not.toContain('/Users/bing/private');
   });
 
+  it('Schema 不匹配返回 SCHEMA_VALIDATION_ERROR 并保留已确认费用', async () => {
+    await configureExternal(true);
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(
+      JSON.stringify({ choices: [{ message: { content: '{"unexpected":true}' } }], usage: { prompt_tokens: 10, completion_tokens: 5 } }),
+      { status: 200 },
+    )));
+
+    const result = await completion();
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.code).toBe('SCHEMA_VALIDATION_ERROR');
+    expect(await reservedUsd()).toBe(0);
+    const log = await prisma.aICallLog.findUniqueOrThrow({ where: { id: result.logId! } });
+    expect(log).toMatchObject({ status: 'INVALID_OUTPUT', errorCode: 'SCHEMA_VALIDATION_ERROR' });
+    expect(log.estimatedCostUsd).not.toBeNull();
+    expect(await prisma.aILearningTurn.count()).toBe(0);
+  });
+
+  it('成功响应缺少 usage 时失败，日志 Token 与成本均为未知', async () => {
+    await configureExternal(true);
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(
+      JSON.stringify({ choices: [{ message: { content: JSON.stringify(buildMockPayload('hint', META)) } }] }),
+      { status: 200 },
+    )));
+
+    const result = await completion();
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.code).toBe('PROVIDER_ERROR');
+    expect(await reservedUsd()).toBe(0);
+    const log = await prisma.aICallLog.findUniqueOrThrow({ where: { id: result.logId! } });
+    expect(log).toMatchObject({ inputTokens: null, outputTokens: null, estimatedCostUsd: null });
+  });
+
+  it('调用方取消会终止请求、停止重试并释放预占', async () => {
+    await configureExternal(true);
+    const controller = new AbortController();
+    let started!: () => void;
+    const providerStarted = new Promise<void>((resolve) => { started = resolve; });
+    const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => new Promise<Response>((_resolve, reject) => {
+      started();
+      init?.signal?.addEventListener('abort', () => {
+        const error = new Error('aborted');
+        error.name = 'AbortError';
+        reject(error);
+      }, { once: true });
+    }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    const pending = runAiCompletion({ prisma, promptKind: 'hint', meta: META, maxOutputTokens: 100, signal: controller.signal });
+    await providerStarted;
+    controller.abort();
+    const result = await pending;
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.code).toBe('CANCELLED');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(await reservedUsd()).toBe(0);
+    const log = await prisma.aICallLog.findUniqueOrThrow({ where: { id: result.logId! } });
+    expect(log).toMatchObject({ status: 'ERROR', errorCode: 'CANCELLED', estimatedCostUsd: null });
+  });
+
+  it('全局 deadline 到期后不再发起第二次 Provider 请求', async () => {
+    await configureExternal(true);
+    const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => new Promise<Response>((_resolve, reject) => {
+      init?.signal?.addEventListener('abort', () => {
+        const error = new Error('aborted');
+        error.name = 'AbortError';
+        reject(error);
+      }, { once: true });
+    }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    const startedAt = Date.now();
+    const result = await runAiCompletion({
+      prisma,
+      promptKind: 'hint',
+      meta: META,
+      maxOutputTokens: 100,
+      timeoutMs: 30,
+      totalTimeoutMs: 50,
+    });
+    expect(Date.now() - startedAt).toBeLessThan(500);
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.code).toBe('TIMEOUT');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(await reservedUsd()).toBe(0);
+  });
+
+  it('请求进行中全局 deadline 先到期时返回 TIMEOUT 而不是 CANCELLED', async () => {
+    await configureExternal(true);
+    let started!: () => void;
+    const providerStarted = new Promise<void>((resolve) => { started = resolve; });
+    const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => new Promise<Response>((_resolve, reject) => {
+      started();
+      init?.signal?.addEventListener('abort', () => {
+        const error = new Error('aborted');
+        error.name = 'AbortError';
+        reject(error);
+      }, { once: true });
+    }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    const pending = runAiCompletion({
+      prisma,
+      promptKind: 'hint',
+      meta: META,
+      maxOutputTokens: 100,
+      timeoutMs: 10_000,
+      totalTimeoutMs: 400,
+    });
+    await Promise.race([
+      providerStarted,
+      new Promise((resolve) => setTimeout(resolve, 5000)),
+    ]);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const result = await pending;
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.code).toBe('TIMEOUT');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(await reservedUsd()).toBe(0);
+    const log = await prisma.aICallLog.findUniqueOrThrow({ where: { id: result.logId! } });
+    expect(log).toMatchObject({ status: 'TIMEOUT', errorCode: 'TIMEOUT', estimatedCostUsd: null });
+  });
+
+  it('预占事务内重读 externalAiEnabled，关闭后不发起 HTTP', async () => {
+    await configureExternal(true);
+    const originalLoad = aiConfig.loadEngineConfig;
+    vi.spyOn(aiConfig, 'loadEngineConfig').mockImplementationOnce(async (client) => {
+      const config = await originalLoad(client);
+      await prisma.aIEngineSetting.update({ where: { id: 'default' }, data: { externalAiEnabled: false } });
+      return config;
+    });
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+
+    const result = await completion();
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.code).toBe('EXTERNAL_AI_DISABLED');
+    expect(fetchMock).not.toHaveBeenCalled();
+    const log = await prisma.aICallLog.findUniqueOrThrow({ where: { id: result.logId! } });
+    expect(log).toMatchObject({ status: 'BLOCKED', errorCode: 'EXTERNAL_AI_DISABLED' });
+  });
+
   it('事务 CAS 预占、设置更新不覆盖预留、并发只允许预算内调用', async () => {
     await configureExternal(true);
     const rendered = renderPrompt('hint', META);
@@ -291,8 +458,8 @@ describe('v2.7.1 外发同意与预算安全', () => {
       inputPricePerMtok: 1,
       outputPricePerMtok: 1,
     });
-    // 上限留出一个最小计价单位，确保一次预占可容纳，第二次则被剩余额度拒绝。
-    const availableBudget = upperBound + 0.000001;
+    // 上限留出一个最小计价单位，确保完整重试预算可容纳，第二次则被剩余额度拒绝。
+    const availableBudget = upperBound * (AI_MAX_RETRIES + 1) + 0.000001;
     await prisma.aIEngineSetting.update({
       where: { id: 'default' },
       data: { dailyBudgetUsd: availableBudget, monthlyBudgetUsd: availableBudget },
@@ -310,14 +477,14 @@ describe('v2.7.1 外发同意与预算安全', () => {
 
     const first = completion();
     await providerStarted;
-    expect(await reservedUsd()).toBeCloseTo(upperBound, 9);
+    expect(await reservedUsd()).toBeCloseTo(upperBound * (AI_MAX_RETRIES + 1), 9);
 
     // 设置变更只改 warnPercent，不得清零进行中的预占。
     await prisma.aIEngineSetting.update({
       where: { id: 'default' },
       data: { warnPercent: 90 },
     });
-    expect(await reservedUsd()).toBeCloseTo(upperBound, 9);
+    expect(await reservedUsd()).toBeCloseTo(upperBound * (AI_MAX_RETRIES + 1), 9);
 
     const second = await completion();
     expect(second.ok).toBe(false);

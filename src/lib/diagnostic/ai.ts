@@ -60,6 +60,7 @@ export interface EvaluateInput {
   learnerBackground?: string;
   externalAiConsent?: boolean;
   timeoutMs?: number;
+  maxOutputTokens?: number;
 }
 
 export type EvaluateResult =
@@ -74,7 +75,23 @@ export type EvaluateResult =
     }
   | {
       ok: false;
-      code: 'AI_UNAVAILABLE' | 'PRECONDITION' | 'BUDGET_EXCEEDED' | 'TIMEOUT' | 'NETWORK' | 'INVALID_OUTPUT' | 'PROVIDER_ERROR';
+      code:
+        | 'AI_UNAVAILABLE'
+        | 'PRECONDITION'
+        | 'BUDGET_EXCEEDED'
+        | 'EXTERNAL_AI_DISABLED'
+        | 'TIMEOUT'
+        | 'NETWORK'
+        | 'RATE_LIMITED'
+        | 'SERVER_ERROR'
+        | 'AUTH_ERROR'
+        | 'MODEL_UNAVAILABLE'
+        | 'JSON_PARSE_ERROR'
+        | 'EMPTY_PROVIDER_RESPONSE'
+        | 'CANCELLED'
+        | 'INVALID_OUTPUT'
+        | 'SCHEMA_VALIDATION_ERROR'
+        | 'PROVIDER_ERROR';
       message: string;
     };
 
@@ -105,7 +122,7 @@ export async function evaluateOpenResponse(input: EvaluateInput): Promise<Evalua
     prisma,
     promptKind: kind as AiPromptKind,
     temperature: 0.1,
-    maxOutputTokens: DIAG_EVAL_MAX_OUTPUT_TOKENS,
+    maxOutputTokens: Math.min(DIAG_EVAL_MAX_OUTPUT_TOKENS, Math.max(1, input.maxOutputTokens ?? DIAG_EVAL_MAX_OUTPUT_TOKENS)),
     timeoutMs: input.timeoutMs,
     logMetadata: { scope: 'diagnostic' },
     meta: {
