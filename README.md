@@ -1,6 +1,6 @@
 # IELTS Learning OS
 
-单用户、本地优先的英语学习闭环工作台：按用户当日可用时间与阶段证据生成计划，用数据库计时器把「计划 → 执行 → 记录 → 诊断 → 复习 → 复盘」串成一条闭环。v2.7.2 新增首次使用向导与强制诊断基线门禁，使用动态预算（建议值 60 分钟，可配置为 0 分钟或 1–600 分钟），不把固定 240–300 分钟当成人人适用的门槛；计划、执行与分析统计均由数据库聚合和纯函数计算。v2.7.3 完成生产依赖修复、真实 Provider 冒烟工具、计时与 DST 加固、数据库/备份恢复验证和完整浏览器回归。
+单用户、本地优先的英语学习闭环工作台：按用户当日可用时间与阶段证据生成计划，用数据库计时器把「计划 → 执行 → 记录 → 诊断 → 复习 → 复盘」串成一条闭环。v2.7.2 新增首次使用向导与强制诊断基线门禁，使用动态预算（建议值 60 分钟，可配置为 0 分钟或 1–600 分钟），不把固定 240–300 分钟当成人人适用的门槛；计划、执行与分析统计均由数据库聚合和纯函数计算。v2.7.3 完成生产依赖修复、真实 Provider 冒烟工具、计时与 DST 加固、数据库/备份恢复验证和完整浏览器回归。v2.7.4 加固 Provider 重试/总时限/取消与错误分类，新增 C8-01～10 本地故障注入与可空计量迁移；真实 Provider 正常调用本轮未获授权，发布状态仍为 NOT READY FOR FIRST USE。
 
 > **当前发布状态：NOT READY FOR FIRST USE。** v2.7.4 已补齐 Provider 错误分类、有限重试、取消/总时限、未知 Token/成本账本和独立 C8 本地故障注入；本轮真实 Provider Smoke 未取得新授权，C-Normal 为 `NOT_RUN_USER_CONSENT_REQUIRED`。本地 fixture 不算真实供应商验收，放行条件见 `docs/v2.7.4-release-checklist.md`。
 
@@ -64,7 +64,7 @@
 | 数据库 | SQLite + Prisma 6 | 数据文件 `prisma/dev.db`，117 张表（v2.7.2 新增 FirstUseState 与 FileDeletionRetry 2 张表，并为 PlacementReport 增加 confirmedAt；历史增量见 §6） |
 | 校验 | zod v4 | 所有输入在 Server Action 入口校验，失败返回字段级错误；AI 结构化输出同样过 zod Schema |
 | 图表 | Recharts v3 | 全部 `'use client'`，统一走 `components/charts/ChartFrame` 挂载守卫 |
-| 测试 | Vitest 4.1.12 + Playwright 1.58.2 + Node 内置测试 | **169 个文件 / 2051 条用例**（v2.7.3 全量实测）；Playwright E2E-01–10 **10/10**（8.2 分钟）；另运行 migration/backup 脚本测试与 legacy E2E；集成与浏览器测试使用显式 `/tmp` 隔离库和独立存储目录 |
+| 测试 | Vitest 4.1.12 + Playwright 1.58.2 + Node 内置测试 | **170 个文件 / 2084 条用例**（v2.7.4 全量实测）；Playwright E2E-01–10 **10/10**（8.2 分钟）；另运行 migration/backup 脚本测试与 legacy E2E；集成与浏览器测试使用显式 `/tmp` 隔离库和独立存储目录 |
 
 ## 3. 环境要求
 
@@ -121,7 +121,7 @@ seed 只写「定义型数据」：用户配置、3 条学习目标、4 个阶�
 | `npm run dev` | 开发服务器（热更新） |
 | `npm run build` | 生产构建；**首次构建请关注第 8 节的已知限制** |
 | `npm start` | 启动生产构建产物并绑定 `127.0.0.1`（需先 build） |
-| `npm test` | 全部 Vitest 回归（169 文件 / 2051 用例，含 `/tmp` 备份恢复演练） |
+| `npm test` | 全部 Vitest 回归（170 文件 / 2084 用例，含 `/tmp` 备份恢复演练） |
 | `npm run lint` | ESLint 9 flat config；排除 `.next` 与测试报告等生成产物 |
 | `npm run test:watch` | 监听模式 |
 | `npm run test:e2e` | v2.1 + v2.2 + v2.3 + v2.4 + v2.4.1 端到端验收；全部使用显式 `/tmp` 隔离库，不读真实库 |
@@ -202,7 +202,7 @@ seed 只写「定义型数据」：用户配置、3 条学习目标、4 个阶�
 
 ## 9. 测试说明
 
-`npm test` 当前覆盖 **169 个文件、2051 条用例**（v2.7.3 全量实测）。绝大多数针对纯函数；集成测试由 `createTestDb(delegates)` 在系统临时目录从 schema 建库并写入声明夹具，**不复制、不清空真实 `prisma/dev.db`**。AI 单测通过 spy 注入假响应，不发外部请求；Playwright 使用独立 `/tmp` 数据库与存储目录。`npm run build` 与 `npm test` 应顺序执行：并行构建会清理 `.next`，可能让类型检查读到已删除的生成文件。
+`npm test` 当前覆盖 **170 个文件、2084 条用例**（v2.7.4 全量实测）。绝大多数针对纯函数；集成测试由 `createTestDb(delegates)` 在系统临时目录从 schema 建库并写入声明夹具，**不复制、不清空真实 `prisma/dev.db`**。AI 单测通过 spy 注入假响应，不发外部请求；Playwright 使用独立 `/tmp` 数据库与存储目录。`npm run build` 与 `npm test` 应顺序执行：并行构建会清理 `.next`，可能让类型检查读到已删除的生成文件。
 
 下表保留 v2.0 时期的领域纯函数用例分布（当时 14 文件 / 306 用例），后续版本的新增用例见 §13–§15。
 
@@ -964,3 +964,24 @@ v2.7.2 当时的发布状态为 **NOT READY FOR FIRST USE**；后续阻断项已
 | `docs/v2.7.3-e2e-report.md` | 业务回归与 Playwright E2E-01–10 证据 |
 
 当前发布状态仍为 **NOT READY FOR FIRST USE**：Gate C 真实 Provider Smoke Test 为 `DEGRADED`（C8 真实故障注入未执行），且尚未批准并落实 Offline Limited Mode。其他 Gate 的最终判定以固定提交验证报告为准。
+
+## 22. v2.7.4 Provider 故障验证与首次使用审批
+
+- Provider 统一重试策略（`AI_MAX_RETRIES=1`，TIMEOUT/NETWORK/RATE_LIMITED/SERVER_ERROR）、Retry-After 退避、全局 deadline 与调用方取消；未知 Token/成本写 `NULL`。
+- 新增 `AICallLog` 三列可空版本化迁移与 `db:install:v274`；真实 `prisma/dev.db` 未迁移。
+- 新增 C8-01～C8-10 本地 `ADAPTER_FAULT_INJECTION` 共 17 条用例，断言无教学回合/证据/计划写入、原始作答保留与预算释放；该结果不是真实供应商故障。
+- C-Normal 真实 Provider 调用本轮未获授权，状态 `NOT_RUN_USER_CONSENT_REQUIRED`，真实调用 0 次、费用 0。
+- 固定提交 `598f7aa` 上全量回归：Vitest 170 文件 / 2084 用例、Legacy E2E 31/37/40 + 16、Playwright 10/10、生产构建与依赖审计通过。
+
+| 文档 | 内容 |
+| --- | --- |
+| `docs/v2.7.4-audit.md` | Phase 0 只读审计与历史问题处置 |
+| `docs/v2.7.4-provider-smoke-report.md` | C-Normal 授权预检与状态定义 |
+| `docs/v2.7.4-provider-fault-report.md` | C8 本地故障注入矩阵与业务不变量 |
+| `docs/v2.7.4-test-report.md` | 固定提交全量命令、结果与环境 |
+| `docs/v2.7.4-release-checklist.md` | Gate A–H 放行条件与剩余阻断项 |
+| `docs/v2.7.4-release-report.md` | 固定提交、证据与总体判定 |
+| `docs/v2.7.4-first-use-approval.md` | 首次使用审批记录与所需批准 |
+| `docs/v2.7.4-first-use-runbook.md` | 首次使用、迁移、Provider 与故障排查 |
+
+当前发布状态仍为 **NOT READY FOR FIRST USE**：Gate C 为 `DEGRADED`（C-Normal 未执行），且尚未批准 Offline Limited Mode。

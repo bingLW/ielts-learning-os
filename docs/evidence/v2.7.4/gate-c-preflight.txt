@@ -1,0 +1,7 @@
+# C-Normal preflight 2026-12-01T00:10:17Z HEAD 598f7aa
+
+> ielts-learning-os@2.7.4 test:provider:smoke
+> tsx scripts/provider-smoke.mts
+
+{"status":"NOT_RUN","fixtureVersion":"synthetic-v273-1","reason":"未显式设置 AI_SMOKE_OPT_IN=1","exitCode":0}
+preflight-exit:0

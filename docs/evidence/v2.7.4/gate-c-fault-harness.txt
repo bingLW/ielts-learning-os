@@ -1,0 +1,152 @@
+# C-Fault + harness 2026-12-01T00:10:19Z HEAD 598f7aa
+
+> ielts-learning-os@2.7.4 test:provider:fault
+> vitest run src/lib/ai/__tests__/c8-fault.integration.test.ts
+
+
+[1m[30m[46m RUN [49m[39m[22m [36mv4.1.12 [39m[90m/Users/bing/ielts-learning-os[39m
+
+ [32m✓[39m src/lib/ai/__tests__/c8-fault.integration.test.ts [2m([22m[2m17 tests[22m[2m)[22m[33m 2337[2mms[22m[39m
+     [33m[2m✓[22m[39m C8-03 429 + Retry-After 返回 RATE_LIMITED，并按头信息有限重试 [33m 1034[2mms[22m[39m
+
+[2m Test Files [22m [1m[32m1 passed[39m[22m[90m (1)[39m
+[2m      Tests [22m [1m[32m17 passed[39m[22m[90m (17)[39m
+[2m   Start at [22m 08:10:19
+[2m   Duration [22m 3.18s[2m (transform 82ms, setup 0ms, import 676ms, tests 2.34s, environment 0ms)[22m
+
+c8-exit:0
+
+> ielts-learning-os@2.7.4 test:provider:smoke:safety
+> node --import tsx --test scripts/__tests__/provider-smoke-safety.test.mts
+
+TAP version 13
+# Subtest: 发布版本一致且开发/生产服务只绑定回环地址
+ok 1 - 发布版本一致且开发/生产服务只绑定回环地址
+  ---
+  duration_ms: 1.580584
+  type: 'test'
+  ...
+# Subtest: 接受 /tmp 内已有数据库并保留连接参数
+ok 2 - 接受 /tmp 内已有数据库并保留连接参数
+  ---
+  duration_ms: 0.148792
+  type: 'test'
+  ...
+# Subtest: 拒绝 /tmp/../ 路径穿越
+ok 3 - 拒绝 /tmp/../ 路径穿越
+  ---
+  duration_ms: 0.110833
+  type: 'test'
+  ...
+# Subtest: 拒绝指向真实开发库的符号链接
+ok 4 - 拒绝指向真实开发库的符号链接
+  ---
+  duration_ms: 0.180083
+  type: 'test'
+  ...
+# Subtest: 拒绝逃逸到 /tmp 外的符号链接
+ok 5 - 拒绝逃逸到 /tmp 外的符号链接
+  ---
+  duration_ms: 0.71
+  type: 'test'
+  ...
+# Subtest: 拒绝多硬链接数据库，避免写入共享文件
+ok 6 - 拒绝多硬链接数据库，避免写入共享文件
+  ---
+  duration_ms: 0.305291
+  type: 'test'
+  ...
+# Subtest: 拒绝相对路径、缺失数据库、目录和非 file URL
+ok 7 - 拒绝相对路径、缺失数据库、目录和非 file URL
+  ---
+  duration_ms: 0.090542
+  type: 'test'
+  ...
+# Subtest: 缺少模型标识时返回 NOT_CONFIGURED，不发起 Provider 请求
+ok 8 - 缺少模型标识时返回 NOT_CONFIGURED，不发起 Provider 请求
+  ---
+  duration_ms: 166.324792
+  type: 'test'
+  ...
+# Subtest: 缺少显式模型价格时返回 NOT_CONFIGURED，不把未知成本记录为 0
+ok 9 - 缺少显式模型价格时返回 NOT_CONFIGURED，不把未知成本记录为 0
+  ---
+  duration_ms: 169.371125
+  type: 'test'
+  ...
+1..9
+# tests 9
+# suites 0
+# pass 9
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 429.110083
+safety-exit:0
+
+> ielts-learning-os@2.7.4 test:provider:smoke:harness
+> node --import tsx --test scripts/__tests__/provider-smoke-harness.test.mts
+
+TAP version 13
+# Subtest: 非空隔离库在任何写入和 Provider 请求前被拒绝
+ok 1 - 非空隔离库在任何写入和 Provider 请求前被拒绝
+  ---
+  duration_ms: 1464.571792
+  type: 'test'
+  ...
+# Subtest: 本地 HTTP 桩可验证完整 smoke 流程，但结果保持 DEGRADED 且不是真实 Provider 验收
+ok 2 - 本地 HTTP 桩可验证完整 smoke 流程，但结果保持 DEGRADED 且不是真实 Provider 验收
+  ---
+  duration_ms: 1553.351584
+  type: 'test'
+  ...
+# Subtest: 达到最大调用次数后停止并报告 BUDGET_LIMIT_REACHED
+ok 3 - 达到最大调用次数后停止并报告 BUDGET_LIMIT_REACHED
+  ---
+  duration_ms: 1639.71825
+  type: 'test'
+  ...
+1..3
+# tests 3
+# suites 0
+# pass 3
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 4800.1755
+harness-exit:0
+
+> ielts-learning-os@2.7.4 test:provider:smoke:fixtures
+> node --import tsx --test scripts/__tests__/provider-smoke-fixtures.test.mts
+
+TAP version 13
+# Subtest: 写作 fixture 要求每个维度都有输入内证据
+ok 1 - 写作 fixture 要求每个维度都有输入内证据
+  ---
+  duration_ms: 0.568
+  type: 'test'
+  ...
+# Subtest: 语法 fixture 校验证据锚定和预期错误类别
+ok 2 - 语法 fixture 校验证据锚定和预期错误类别
+  ---
+  duration_ms: 0.164708
+  type: 'test'
+  ...
+# Subtest: 规划 fixture 拒绝池外 key、重复候选和超预算建议
+ok 3 - 规划 fixture 拒绝池外 key、重复候选和超预算建议
+  ---
+  duration_ms: 0.602042
+  type: 'test'
+  ...
+1..3
+# tests 3
+# suites 0
+# pass 3
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 89.943291
+fixtures-exit:0

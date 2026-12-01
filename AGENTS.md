@@ -8,9 +8,9 @@
 
 - 位置：`~/ielts-learning-os`（原在 `~/WorkBuddy/软件开发/ielts-learning-os`，为绕开沙箱故障迁出）。
 - 栈：Next.js 15 App Router + React 19 + TS strict + Tailwind v3 + Prisma 6 + SQLite（`prisma/dev.db`，117 张表）+ Recharts v3 + zod v4 + Vitest 4。
-- 文档：`docs/00-sop-source.md`（SOP 结构化基线）、`01-prd.md`（冻结）、`02-architecture.md`、`04-qa-report.md`（v1.5 + 附录 F 执行回填）、`05-handover.md`、`06-v2-upgrade-plan.md`（v2 差异分析 + 迁移方案 + P1–P5 执行回填）；`README.md` + `scripts/verify.sh` 为交付入口；v2.7.3 发布状态以 `docs/v2.7.3-release-checklist.md` 为准。
-- 测试：Vitest 覆盖纯函数、服务与动作集成；Playwright 覆盖 `/tmp/ielts-e2e-v272-active` 隔离库上的 E2E-01–10。最终实测数量见 `docs/v2.7.3-e2e-report.md` 与 `docs/v2.7.3-release-report.md`。
-- **交付状态**：v2.7.3 加固完成，**NOT READY FOR FIRST USE**。生产与全量依赖审计均为 0 漏洞；`deepseek-flash` 真实 Provider 在固定代码提交 `2c9cd0a` 完成 3 次合成文本调用，C1–C7、C9 通过，但 C8 真实故障注入为 `NOT_RUN`，Gate C 为 `DEGRADED`，且尚未批准 Offline Limited Mode。不得把 fixture、NOT_RUN 或未执行项目写成验收通过。
+- 文档：`docs/00-sop-source.md`（SOP 结构化基线）、`01-prd.md`（冻结）、`02-architecture.md`、`04-qa-report.md`（v1.5 + 附录 F 执行回填）、`05-handover.md`、`06-v2-upgrade-plan.md`（v2 差异分析 + 迁移方案 + P1–P5 执行回填）；`README.md` + `scripts/verify.sh` 为交付入口；v2.7.4 发布状态以 `docs/v2.7.4-release-checklist.md` 与 `docs/v2.7.4-first-use-approval.md` 为准。
+- 测试：Vitest 覆盖纯函数、服务与动作集成；Playwright 覆盖 `/tmp/ielts-e2e-v272-active` 隔离库上的 E2E-01–10。v2.7.4 固定提交 `598f7aa` 实测 170 个文件 / 2084 条用例、Playwright 10/10；证据见 `docs/v2.7.4-test-report.md` 与 `docs/v2.7.4-release-report.md`。
+- **交付状态**：v2.7.4 完成 Provider 边界加固与 C8 本地故障注入（`ADAPTER_FAULT_INJECTION`），**NOT READY FOR FIRST USE**。生产与全量依赖审计均为 0 漏洞；C-Normal 真实 Provider 本轮未获授权，为 `NOT_RUN_USER_CONSENT_REQUIRED`，真实调用 0 次、费用 0；Gate C 为 `DEGRADED`，且尚未批准 Offline Limited Mode。不得把 fixture、历史真实调用、`NOT_RUN` 或未执行项目写成验收通过。
 
 ### v2.0 三轨道（P1 已落地的基础设施）
 

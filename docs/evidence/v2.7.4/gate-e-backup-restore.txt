@@ -1,0 +1,324 @@
+# backup 2026-12-01T00:10:47Z
+
+> ielts-learning-os@2.7.4 test:backup
+> node --test scripts/__tests__/backup-bundle.test.mjs && vitest run src/lib/__tests__/backupRestore.integration.test.ts
+
+TAP version 13
+# Subtest: 所有迁移脚本的 checksum-only 模式不读/写数据库
+ok 1 - 所有迁移脚本的 checksum-only 模式不读/写数据库
+  ---
+  duration_ms: 547.918375
+  type: 'test'
+  ...
+# Subtest: 本地附件路径规范化拒绝绝对路径、URI 与穿越，并忽略外部 URL
+ok 2 - 本地附件路径规范化拒绝绝对路径、URI 与穿越，并忽略外部 URL
+  ---
+  duration_ms: 0.336875
+  type: 'test'
+  ...
+# Subtest: createBundle 在 uploads 缺失时失败且不发布产物
+ok 3 - createBundle 在 uploads 缺失时失败且不发布产物
+  ---
+  duration_ms: 611.8085
+  type: 'test'
+  ...
+# Subtest: 合法空 uploads 被明确记录并能恢复到空目录
+ok 4 - 合法空 uploads 被明确记录并能恢复到空目录
+  ---
+  duration_ms: 2736.421667
+  type: 'test'
+  ...
+# Subtest: createBundle 拒绝数据库引用但 uploads 中缺失的文件
+ok 5 - createBundle 拒绝数据库引用但 uploads 中缺失的文件
+  ---
+  duration_ms: 1225.154
+  type: 'test'
+  ...
+# Subtest: createBundle 拒绝业务引用大小不一致
+ok 6 - createBundle 拒绝业务引用大小不一致
+  ---
+  duration_ms: 1232.609375
+  type: 'test'
+  ...
+# Subtest: createBundle 拒绝业务引用 sha256 不符
+ok 7 - createBundle 拒绝业务引用 sha256 不符
+  ---
+  duration_ms: 1233.232459
+  type: 'test'
+  ...
+# Subtest: 六类业务引用、外部 URL 与孤儿报告可共存
+ok 8 - 六类业务引用、外部 URL 与孤儿报告可共存
+  ---
+  duration_ms: 2797.862834
+  type: 'test'
+  ...
+# Subtest: createBundle 在缺少必需表 AudioAsset 时失败
+ok 9 - createBundle 在缺少必需表 AudioAsset 时失败
+  ---
+  duration_ms: 1219.333042
+  type: 'test'
+  ...
+# Subtest: createBundle 在缺少必需表 RecordingAsset 时失败
+ok 10 - createBundle 在缺少必需表 RecordingAsset 时失败
+  ---
+  duration_ms: 1229.085875
+  type: 'test'
+  ...
+# Subtest: createBundle 在缺少必需表 DiagnosticAsset 时失败
+ok 11 - createBundle 在缺少必需表 DiagnosticAsset 时失败
+  ---
+  duration_ms: 1243.746166
+  type: 'test'
+  ...
+# Subtest: createBundle 在缺少必需表 MaterialAsset 时失败
+ok 12 - createBundle 在缺少必需表 MaterialAsset 时失败
+  ---
+  duration_ms: 1248.4085
+  type: 'test'
+  ...
+# Subtest: createBundle 在缺少必需表 EvidenceAttachment 时失败
+ok 13 - createBundle 在缺少必需表 EvidenceAttachment 时失败
+  ---
+  duration_ms: 1239.817708
+  type: 'test'
+  ...
+# Subtest: createBundle 在缺少必需表 LearningOutput 时失败
+ok 14 - createBundle 在缺少必需表 LearningOutput 时失败
+  ---
+  duration_ms: 1250.708334
+  type: 'test'
+  ...
+# Subtest: createBundle 在必需附件路径列缺失时失败
+ok 15 - createBundle 在必需附件路径列缺失时失败
+  ---
+  duration_ms: 1233.315875
+  type: 'test'
+  ...
+# Subtest: createBundle 在迁移账本缺行时拒绝发布
+ok 16 - createBundle 在迁移账本缺行时拒绝发布
+  ---
+  duration_ms: 1325.073667
+  type: 'test'
+  ...
+# Subtest: createBundle 拒绝非空但不是 sha256 的业务 checksum
+ok 17 - createBundle 拒绝非空但不是 sha256 的业务 checksum
+  ---
+  duration_ms: 1258.634333
+  type: 'test'
+  ...
+# Subtest: createBundle 拒绝格式合法但非权威的 AppMigration checksum
+ok 18 - createBundle 拒绝格式合法但非权威的 AppMigration checksum
+  ---
+  duration_ms: 1221.0565
+  type: 'test'
+  ...
+1..18
+# tests 18
+# suites 0
+# pass 18
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 22925.975958
+
+[1m[30m[46m RUN [49m[39m[22m [36mv4.1.12 [39m[90m/Users/bing/ielts-learning-os[39m
+
+ [32m✓[39m src/lib/__tests__/backupRestore.integration.test.ts [2m([22m[2m1 test[22m[2m)[22m[33m 29839[2mms[22m[39m
+     [33m[2m✓[22m[39m 在 /tmp 全 schema 真库上完成备份、恢复、安全拒绝与显式回滚 [33m 29838[2mms[22m[39m
+
+[2m Test Files [22m [1m[32m1 passed[39m[22m[90m (1)[39m
+[2m      Tests [22m [1m[32m1 passed[39m[22m[90m (1)[39m
+[2m   Start at [22m 08:11:10
+[2m   Duration [22m 30.01s[2m (transform 4ms, setup 0ms, import 7ms, tests 29.84s, environment 0ms)[22m
+
+backup-tests-exit:0
+
+> ielts-learning-os@2.7.4 backup:drill
+> node scripts/backup-restore-drill.mjs
+
+DRILL_ROOT=/tmp/ielts-backup-drill-CB6Po7
+COMMAND node scripts/backup-restore-drill.mjs
+ISOLATION source schema is created with prisma db push into /tmp; real prisma/dev.db is never a backup source or restore target.
+IELTS Learning OS / SQLite + uploads 一致性备份
+  源库      ：/tmp/ielts-backup-drill-CB6Po7/source/prisma/dev.db
+  备份目录  ：/tmp/ielts-backup-drill-CB6Po7/backups
+  目标文件  ：dev-20261201-081142.tar
+  uploads   ：/tmp/ielts-backup-drill-CB6Po7/source/storage/uploads
+  生成方式  ：sqlite3 .backup / VACUUM INTO + 安全 ustar bundle（非 cp）
+  已知限制：DB 快照与 uploads 复制非同一锁定时点；脚本不加应用停机锁。
+
+== 备份自检 ==
+  integrity_check = ok
+  foreign_key_check = 无违规
+  stage                    源库=1      快照=1      一致
+  stageAcceptanceItem      源库=1      快照=1      一致
+  resource                 源库=1      快照=1      一致
+  studySession             源库=2      快照=2      一致
+自检通过。
+
+== 生成 DB + uploads bundle ==
+VERIFIED manifest/checksums/tar-paths=ok
+VERIFIED archive_sha256=fcf9a78cb2ea8842d06c63d962a91b61e68709dfb44c9481c6f0d36b05d90382
+VERIFIED sqlite_integrity=ok sqlite_foreign_keys=0
+VERIFIED app=2.7.4 schema=1 migrations=v2.2,v2.3,v2.4,v2.4.1,v2.4.2,v2.5,v2.6,v2.7,v2.7.1,v2.7.2,v2.7.4
+VERIFIED uploads_files=3 uploads_empty=false
+VERIFIED attachments references=4 referenced_files=1 orphans=2
+ORPHAN storage/uploads/empty.bin size=0
+ORPHAN storage/uploads/notes/nested/note.txt size=16
+VERIFIED files=4 bytes=2215968 tables=117 rows=20
+VERIFIED key_rows AppMigration=11 Resource=1 Stage=1 StageAcceptanceItem=1 StudySession=2
+MANIFEST format=1 app=2.7.4 schema=1 migrations=v2.2,v2.3,v2.4,v2.4.1,v2.4.2,v2.5,v2.6,v2.7,v2.7.1,v2.7.2,v2.7.4
+FILES 4 bytes=2215968
+UPLOADS files=3 empty=false
+CHECKED attachments references=4 referenced_files=1 orphans=2
+ORPHAN storage/uploads/empty.bin size=0
+ORPHAN storage/uploads/notes/nested/note.txt size=16
+ARCHIVE_SHA256 fcf9a78cb2ea8842d06c63d962a91b61e68709dfb44c9481c6f0d36b05d90382
+KEY_ROWS AppMigration=11 Resource=1 Stage=1 StageAcceptanceItem=1 StudySession=2
+== 备份完成 ==
+  文件：/tmp/ielts-backup-drill-CB6Po7/backups/dev-20261201-081142.tar
+  整体 checksum：/tmp/ielts-backup-drill-CB6Po7/backups/dev-20261201-081142.tar.sha256
+  内置清单：manifest.json + checksums.sha256（缺一不可）
+  大小：2230272 字节
+
+当前 1 份，未超出保留上限 14 份，无旧备份需要清理。
+ATTACHMENT_CONSISTENCY references=ok orphans=reported retained=not-deleted
+CHECKSUM bundle=fcf9a78cb2ea8842d06c63d962a91b61e68709dfb44c9481c6f0d36b05d90382
+CHECKSUM migrations=11 source=scripts
+CHECKSUM db=9c0dca4e905321bc3f0702cd3b547c32f780ffface572d48df65686582273a7a
+CHECKSUM upload=642e6c492805d4ae971312bd996a92f47e1900ed99f6bd6b0e90910796193151
+IELTS Learning OS / bundle 校验（此时尚未写入目标目录）
+VERIFIED manifest/checksums/tar-paths=ok
+VERIFIED archive_sha256=fcf9a78cb2ea8842d06c63d962a91b61e68709dfb44c9481c6f0d36b05d90382
+VERIFIED sqlite_integrity=ok sqlite_foreign_keys=0
+VERIFIED app=2.7.4 schema=1 migrations=v2.2,v2.3,v2.4,v2.4.1,v2.4.2,v2.5,v2.6,v2.7,v2.7.1,v2.7.2,v2.7.4
+VERIFIED uploads_files=3 uploads_empty=false
+VERIFIED attachments references=4 referenced_files=1 orphans=2
+ORPHAN storage/uploads/empty.bin size=0
+ORPHAN storage/uploads/notes/nested/note.txt size=16
+VERIFIED files=4 bytes=2215968 tables=117 rows=20
+VERIFIED key_rows AppMigration=11 Resource=1 Stage=1 StageAcceptanceItem=1 StudySession=2
+
+默认安全恢复：新建临时目录 /tmp/ielts-restore-pypmLY（不覆盖当前用户库）
+RESTORED target=/tmp/ielts-restore-pypmLY
+RESTORED database=/tmp/ielts-restore-pypmLY/prisma/dev.db
+RESTORED uploads=/tmp/ielts-restore-pypmLY/storage/uploads
+RESTORED sqlite_integrity=ok sqlite_foreign_keys=0
+
+恢复目标：/tmp/ielts-restore-pypmLY
+数据库：/tmp/ielts-restore-pypmLY/prisma/dev.db
+上传文件：/tmp/ielts-restore-pypmLY/storage/uploads
+如为覆盖恢复，请重启应用；回滚须先停应用，再使用 --rollback <SAFETY> --target <目标目录>。
+ROWS Stage=1 StageAcceptanceItem=1 Resource=1 StudySession=2 EvidenceAttachment=1 AudioAsset=1 AppMigration=11 tables=117 total=20
+INTEGRITY source=ok restored=ok FOREIGN_KEYS source=0 restored=0
+NEGATIVE missing overall checksum: rejected
+NEGATIVE payload sha256 mismatch: rejected
+NEGATIVE missing manifest: rejected
+NEGATIVE missing checksum list: rejected
+NEGATIVE missing payload file: rejected
+NEGATIVE database referenced file missing: rejected
+NEGATIVE database reference checksum tampered: rejected
+NEGATIVE absolute tar path: rejected
+NEGATIVE parent traversal tar path: rejected
+NEGATIVE symlink tar entry: rejected
+NEGATIVE hardlink tar entry: rejected
+NEGATIVE entry size limit: rejected
+NEGATIVE foreign key violation: rejected
+NEGATIVE AppMigration authoritative checksum mismatch: rejected
+NEGATIVE SQLite integrity/corruption: rejected
+NEGATIVE backup source symlink: rejected
+NEGATIVE backup database referenced file missing: rejected
+NEGATIVE backup missing uploads: rejected
+IELTS Learning OS / SQLite + uploads 一致性备份
+  源库      ：/tmp/ielts-backup-drill-CB6Po7/uploads-guard-source/prisma/dev.db
+  备份目录  ：/tmp/ielts-backup-drill-CB6Po7/uploads-guard-backups
+  目标文件  ：dev-20261201-081157.tar
+  uploads   ：/tmp/ielts-backup-drill-CB6Po7/uploads-guard-source/storage/uploads
+  生成方式  ：sqlite3 .backup / VACUUM INTO + 安全 ustar bundle（非 cp）
+  已知限制：DB 快照与 uploads 复制非同一锁定时点；脚本不加应用停机锁。
+
+== 备份自检 ==
+  integrity_check = ok
+  foreign_key_check = 无违规
+  stage                    源库=1      快照=1      一致
+  stageAcceptanceItem      源库=1      快照=1      一致
+  resource                 源库=1      快照=1      一致
+  studySession             源库=2      快照=2      一致
+自检通过。
+
+== 生成 DB + uploads bundle ==
+VERIFIED manifest/checksums/tar-paths=ok
+VERIFIED archive_sha256=ced05b964fc69ba7e496f81b3887af85ffae6c461eed05a843b85ca7121f7f89
+VERIFIED sqlite_integrity=ok sqlite_foreign_keys=0
+VERIFIED app=2.7.4 schema=1 migrations=v2.2,v2.3,v2.4,v2.4.1,v2.4.2,v2.5,v2.6,v2.7,v2.7.1,v2.7.2,v2.7.4
+VERIFIED uploads_files=0 uploads_empty=true
+VERIFIED attachments references=0 referenced_files=0 orphans=0
+VERIFIED files=1 bytes=2215936 tables=117 rows=16
+VERIFIED key_rows AppMigration=11 Resource=1 Stage=1 StageAcceptanceItem=1 StudySession=2
+MANIFEST format=1 app=2.7.4 schema=1 migrations=v2.2,v2.3,v2.4,v2.4.1,v2.4.2,v2.5,v2.6,v2.7,v2.7.1,v2.7.2,v2.7.4
+FILES 1 bytes=2215936
+UPLOADS files=0 empty=true
+CHECKED attachments references=0 referenced_files=0 orphans=0
+ARCHIVE_SHA256 ced05b964fc69ba7e496f81b3887af85ffae6c461eed05a843b85ca7121f7f89
+KEY_ROWS AppMigration=11 Resource=1 Stage=1 StageAcceptanceItem=1 StudySession=2
+== 备份完成 ==
+  文件：/tmp/ielts-backup-drill-CB6Po7/uploads-guard-backups/dev-20261201-081157.tar
+  整体 checksum：/tmp/ielts-backup-drill-CB6Po7/uploads-guard-backups/dev-20261201-081157.tar.sha256
+  内置清单：manifest.json + checksums.sha256（缺一不可）
+  大小：2227200 字节
+
+当前 1 份，未超出保留上限 14 份，无旧备份需要清理。
+IELTS Learning OS / bundle 校验（此时尚未写入目标目录）
+VERIFIED manifest/checksums/tar-paths=ok
+VERIFIED archive_sha256=ced05b964fc69ba7e496f81b3887af85ffae6c461eed05a843b85ca7121f7f89
+VERIFIED sqlite_integrity=ok sqlite_foreign_keys=0
+VERIFIED app=2.7.4 schema=1 migrations=v2.2,v2.3,v2.4,v2.4.1,v2.4.2,v2.5,v2.6,v2.7,v2.7.1,v2.7.2,v2.7.4
+VERIFIED uploads_files=0 uploads_empty=true
+VERIFIED attachments references=0 referenced_files=0 orphans=0
+VERIFIED files=1 bytes=2215936 tables=117 rows=16
+VERIFIED key_rows AppMigration=11 Resource=1 Stage=1 StageAcceptanceItem=1 StudySession=2
+
+默认安全恢复：新建临时目录 /tmp/ielts-restore-6EfLc1（不覆盖当前用户库）
+RESTORED target=/tmp/ielts-restore-6EfLc1
+RESTORED database=/tmp/ielts-restore-6EfLc1/prisma/dev.db
+RESTORED uploads=/tmp/ielts-restore-6EfLc1/storage/uploads
+RESTORED sqlite_integrity=ok sqlite_foreign_keys=0
+
+恢复目标：/tmp/ielts-restore-6EfLc1
+数据库：/tmp/ielts-restore-6EfLc1/prisma/dev.db
+上传文件：/tmp/ielts-restore-6EfLc1/storage/uploads
+如为覆盖恢复，请重启应用；回滚须先停应用，再使用 --rollback <SAFETY> --target <目标目录>。
+UPLOADS_GUARD missing=rejected empty=restored backup_source_guards=2
+NEGATIVE nonempty target without overwrite: rejected
+NEGATIVE overwrite confirmation no: rejected
+NEGATIVE overwrite confirmation wrong: rejected
+IELTS Learning OS / bundle 校验（此时尚未写入目标目录）
+VERIFIED manifest/checksums/tar-paths=ok
+VERIFIED archive_sha256=fcf9a78cb2ea8842d06c63d962a91b61e68709dfb44c9481c6f0d36b05d90382
+VERIFIED sqlite_integrity=ok sqlite_foreign_keys=0
+VERIFIED app=2.7.4 schema=1 migrations=v2.2,v2.3,v2.4,v2.4.1,v2.4.2,v2.5,v2.6,v2.7,v2.7.1,v2.7.2,v2.7.4
+VERIFIED uploads_files=3 uploads_empty=false
+VERIFIED attachments references=4 referenced_files=1 orphans=2
+ORPHAN storage/uploads/empty.bin size=0
+ORPHAN storage/uploads/notes/nested/note.txt size=16
+VERIFIED files=4 bytes=2215968 tables=117 rows=20
+VERIFIED key_rows AppMigration=11 Resource=1 Stage=1 StageAcceptanceItem=1 StudySession=2
+【警告】将覆盖目标 DB 与 storage/uploads。请先停止开发服务器/生产服务。
+第 1 步确认：输入 y 继续：第 2 步确认：输入 RESTORE（全大写）：RESTORED target=/tmp/ielts-backup-drill-CB6Po7/overwrite
+RESTORED database=/tmp/ielts-backup-drill-CB6Po7/overwrite/prisma/dev.db
+RESTORED uploads=/tmp/ielts-backup-drill-CB6Po7/overwrite/storage/uploads
+RESTORED sqlite_integrity=ok sqlite_foreign_keys=0
+SAFETY=/tmp/ielts-backup-drill-CB6Po7/overwrite/.ielts-before-restore-E48Mrk
+
+恢复目标：/tmp/ielts-backup-drill-CB6Po7/overwrite
+数据库：/tmp/ielts-backup-drill-CB6Po7/overwrite/prisma/dev.db
+上传文件：/tmp/ielts-backup-drill-CB6Po7/overwrite/storage/uploads
+如为覆盖恢复，请重启应用；回滚须先停应用，再使用 --rollback <SAFETY> --target <目标目录>。
+【警告】将覆盖目标 DB 与 storage/uploads。请先停止开发服务器/生产服务。
+第 1 步确认：输入 y 继续：第 2 步确认：输入 RESTORE（全大写）：ROLLED_BACK target=/tmp/ielts-backup-drill-CB6Po7/overwrite safety=/tmp/ielts-backup-drill-CB6Po7/overwrite/.ielts-before-restore-E48Mrk
+FAILED_RESTORE=/tmp/ielts-backup-drill-CB6Po7/overwrite/.ielts-failed-restore-XmoiMa
+ROLLBACK explicit overwrite safety restore=ok
+PASS backup+restore drill; negative_cases=21; negative_count_consistent=true; bundle_sha256=fcf9a78cb2ea8842d06c63d962a91b61e68709dfb44c9481c6f0d36b05d90382; integrity=ok; foreign_keys=0; restored_rows=20; uploads_missing=rejected; uploads_empty=restored; backup_source_guards=2; attachment_references=ok; orphans=reported
+CLEANUP /tmp restore and drill directories removed
+backup-drill-exit:0

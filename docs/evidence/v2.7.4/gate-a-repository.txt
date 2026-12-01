@@ -1,0 +1,15 @@
+# Gate A - 2026-12-01T00:09:40Z
+HEAD: 598f7aa3b9c58fa7ed31973670e9af4c6ae35509
+status:
+?? docs/evidence/v2.7.4/
+lockfile: 9ff274deeeaa923cd3ed081cca759bb1c291edef15b05a45e0f75e84dfa1480e  package-lock.json
+dev.db: 90321a6bddcfbcfd2db4b08550a2477d47d8ad6838103fde05a6292a6a97dfb6  prisma/dev.db
+key sources:
+1c6b97604cd500625086765ab81139d42951ae45cfe592750ec887b0d54609ff  src/lib/ai/provider.ts
+2ca3c5450a2983a18783a4ffbaf59534e8b3fb81af23d360310ed5ac51e6ef3c  src/lib/ai/orchestrator.ts
+a7530c1c57d4ca4a153a19b2039d66361109367bb4bf19df097fb54bd6699315  src/lib/ai/types.ts
+9f4092e1dd01a9e11e1a03ca2886638ac0a6bba0f2707165a826444d87aa4c8b  src/lib/ai/config.ts
+2837ba2f65367858b4378a05218aec798ff3e03b68afd00d88dd974f1c9e1655  scripts/migrations/v2.7.4.mjs
+531b39f79b687e2bf15ffe1654cbaa42ec5d2b619028db08464b100057a4da12  src/lib/ai/__tests__/c8-fault.integration.test.ts
+47bd2036d1d18a1b8b8f5509fdfd97db24f3be1fd45f9a54ad61cba4c64ffdea  e2e/v272.spec.ts
+002d17a0fbdcd439824891f8bb657f95264e5ec9ce5359d86adf5308f348c1f2  package.json

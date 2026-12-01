@@ -1,0 +1,17 @@
+# typecheck 2026-12-01T00:09:43Z HEAD 598f7aa
+
+> ielts-learning-os@2.7.4 typecheck
+> tsc --noEmit
+
+
+> ielts-learning-os@2.7.4 typecheck:test
+> tsc -p tsconfig.test.json --noEmit
+
+
+> ielts-learning-os@2.7.4 typecheck:e2e
+> tsc -p tsconfig.e2e.json --noEmit
+
+
+> ielts-learning-os@2.7.4 lint
+> eslint . --max-warnings=0
+

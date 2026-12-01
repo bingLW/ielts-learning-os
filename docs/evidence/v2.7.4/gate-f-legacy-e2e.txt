@@ -1,0 +1,215 @@
+# Gate F legacy E2E 2026-12-01T00:13:01Z HEAD 598f7aa
+
+> ielts-learning-os@2.7.4 test:e2e
+> tsx scripts/e2e-v21.mts && tsx scripts/e2e-v22.mts && tsx scripts/e2e-v23.mts && vitest run src/lib/actions/__tests__/tutor.integration.test.ts src/lib/actions/__tests__/diagnostics.integration.test.ts
+
+开始写入种子数据…
+✓ UserProfile（单用户配置 + v2 三目标默认）已就绪
+✓ Stage 4 个阶段 + 28 条验收项已就绪
+✓ Resource 8 类初始资源已就绪（新增 8，更新 0）
+✓ SkillAllocationProfile 初始化完成（新增 4 档）
+✓ LearningGoal 三条目标已初始化（新增 3 个）
+✓ Stage.profileCode 回填完成（更新 4 条）
+✓ PlanTask 属性（track/skill）回填完成（更新 0 条）
+✓ GoalMilestone 里程碑骨架完成（新增 10 个）
+✓ VocabularySource(MATERIAL) 已创建
+完成。注意：本 seed 不写入任何学习记录/错题/词汇假数据。
+
+=== v2.1 E2E · 计划日期 2026-12-01（独立临时库）===
+
+  ✓ 存在激活阶段 — S0_PREP
+
+[1] 设定预算 90 分钟
+  ✓ 预算解析为 90 — 90
+  ✓ 来源标记为用户设定 — USER
+  ✓ 不再是「建议值」
+
+[2] 按 90 分钟预算生成计划
+  ✓ 生成成功
+  ✓ 计划总分钟 ≤ 预算 — 90 ≤ 90
+  ✓ 没有低于最小粒度的任务
+  ✓ 没有碎片化任务（<20 分钟占比不高） — 0 个
+  ✓ 任务已落库 — 3 条
+  ✓ 全部 planVersion=1
+
+[3] 记录实际学习：完成首任务 30 分钟 + 不挂任务的 10 分钟
+  ✓ 当日净时长为 40（30+10） — 40
+  ✓ 净时长包含不挂任务的学习段
+
+[4] 中途把预算改为 40 分钟
+  ✓ 预算已变为 40 — 40
+
+[5] 按新预算重排（保留已完成，只重排未开始）
+  ✓ 重排成功
+  ✓ 所有已完成任务都被 KEEP（事实不被改写） — 1 条已完成
+  ✓ 重排没有 DELETE 动作（保护计时段外键）
+  ✓ 剩余预算 = 新预算 − 已发生 = 0 — 0
+  ✓ 已发生 40 分钟被记住 — 40
+  ✓ 预算已被学习时间耗尽，不再产生新任务 — 0 条新任务
+  ✓ 未开始的任务被延期而非删除 — 2 条延期
+  ✓ 已完成任务重排后仍是 DONE 且实际分钟不变 — 1 条，实际 30
+  ✓ 重排未改动历史净时长 — 40
+  ✓ 重排版本已记录且幂等键唯一 — v2
+
+[6] 周报预算对照
+  ✓ 周报覆盖完整 7 天 — 7
+  ✓ 周报预算合计 > 0 — 400
+  ✓ 周报实际合计 ≥ 40 — 40
+  ✓ 目标日预算反映最新值 40 — 40
+  ✓ 目标日实际净时长 40 — 40
+  ✓ 重排次数被统计入周报 — 1
+  ✓ 预算利用率计算有限（预算>0 时）
+  ✓ 周范围是 7 天
+
+════════ 结果：31 通过 / 0 失败 ════════
+未读取或修改真实库；临时库已清理：/var/folders/f2/bk6lp12n47gcprlv5jfhtyq80000gn/T/ielts-e2e-v21-EskbfR/test.db
+开始写入种子数据…
+✓ UserProfile（单用户配置 + v2 三目标默认）已就绪
+✓ Stage 4 个阶段 + 28 条验收项已就绪
+✓ Resource 8 类初始资源已就绪（新增 8，更新 0）
+✓ SkillAllocationProfile 初始化完成（新增 4 档）
+✓ LearningGoal 三条目标已初始化（新增 3 个）
+✓ Stage.profileCode 回填完成（更新 4 条）
+✓ PlanTask 属性（track/skill）回填完成（更新 0 条）
+✓ GoalMilestone 里程碑骨架完成（新增 10 个）
+✓ VocabularySource(MATERIAL) 已创建
+完成。注意：本 seed 不写入任何学习记录/错题/词汇假数据。
+== v2.2 端到端验收（独立临时库）==
+临时库：/var/folders/f2/bk6lp12n47gcprlv5jfhtyq80000gn/T/ielts-e2e-v22-rufHbV/test.db
+
+[1] A0 微基线
+  ✓ 基线证据落库且为 A0 — cmx3y12yh001vgqr20792t31r
+  ✓ 复测阶梯一次生成 4 级 — created=4
+  ✓ 幂等重跑不新增排期 — second=0
+  ✓ 到期日为 D0/D7/D30/D84 — 2026-09-01,2026-09-08,2026-10-01,2026-11-24
+  ✓ 技能型复测未写入知识型 ReviewTask
+[2] 即时复测（D0）
+  ✓ 即时复测校验通过
+  ✓ 即时复测已回写 completedEvidenceId — cmx3y12yk0021gqr2i340fee2
+[3] 第 7 天延迟复测（平行材料）
+  ✓ 延迟复测使用平行材料 — cmx3y12yl0023gqr2p1s8cv16
+[4] 第 30 天实际应用
+  ✓ 实际应用证据可追溯
+[5] 第 84 天迁移验证（fixture）
+  ✓ 重做原题被拒绝 — 这与原题完全相同：重做原题只能记为「实际
+  ✓ 新条件迁移校验通过
+  ✓ 迁移证据挂在新条件上
+[6] 证据链完整性
+  ✓ 链上 4 条记录顺序正确 — IMMEDIATE_RETEST→DELAYED_RETEST→APPLIED_TASK→TRANSFER
+  ✓ 父指针逐级衔接
+  ✓ 4 条排期均完成并带证据
+[7] 分项画像
+  ✓ 基线+延迟复测+迁移 → HIGH — 基线 + 独立延迟复测 + 独立实际应用/迁移，证据结构完整
+  ✓ 画像按技能独立存储
+[8] 90 天周期
+  ✓ 周期第 1 天为校准
+  ✓ 周期第 14 天为校准
+  ✓ 周期第 15 天进入积累
+  ✓ 周期第 56 天仍在积累
+  ✓ 周期第 57 天进入交付
+  ✓ 第 90 天进度封顶 — day=90
+[9] 周复盘 & 中断恢复
+  ✓ 周主问题四槽位齐全
+  ✓ 可标记已复盘
+  ✓ 中断恢复只给一个最小下一步
+[10] 计划融合 & AI 边界
+  ✓ 15 分钟不强制证据链
+  ✓ 30 分钟 → QUICK
+  ✓ 60 分钟 → STANDARD
+  ✓ 180 分钟 → FULL
+  ✓ A0 计为独立产出
+  ✓ A4 绝不计独立产出
+  ✓ 到期复测进入计划且为 P0 — minutes=15
+  ✓ 复测分钟计入预算但不越界
+  ✓ 复测排期 ID 回传
+[11] 只读核对
+  ✓ 知识型复习队列未受影响
+  ✓ v2.1 计划任务行未被改动
+
+结果：37 通过，0 失败
+开始写入种子数据…
+✓ UserProfile（单用户配置 + v2 三目标默认）已就绪
+✓ Stage 4 个阶段 + 28 条验收项已就绪
+✓ Resource 8 类初始资源已就绪（新增 8，更新 0）
+✓ SkillAllocationProfile 初始化完成（新增 4 档）
+✓ LearningGoal 三条目标已初始化（新增 3 个）
+✓ Stage.profileCode 回填完成（更新 4 条）
+✓ PlanTask 属性（track/skill）回填完成（更新 0 条）
+✓ GoalMilestone 里程碑骨架完成（新增 10 个）
+✓ VocabularySource(MATERIAL) 已创建
+完成。注意：本 seed 不写入任何学习记录/错题/词汇假数据。
+== v2.3 端到端验收（独立临时库）==
+临时库：/var/folders/f2/bk6lp12n47gcprlv5jfhtyq80000gn/T/ielts-e2e-v23-qEdjUM/test.db
+
+[1] 兼容包生成与解析
+  ✓ 解析出 3 个词条 — got=3
+  ✓ 解析出 2 条统计 — got=2
+  ✓ 词典名保留 — E2E 词库
+  ✓ 无解析警告
+  ✓ 第一条 20 分钟 — got=1200
+  ✓ 第二条重叠 10 分钟后只剩 10 分钟 — got=600
+[2] 备份导入（词条 + 汇总会话）
+  ✓ 新增 3 个词条 — created=3
+  ✓ 导入 2 条会话 — imported=2
+  ✓ 计入 30 分钟（不是 40） — minutes=30
+  ✓ 两条会话都是 SUMMARY_ONLY
+  ✓ 第二条标注重叠
+  ✓ 每条会话都挂了 StudySession
+  ✓ DaySplit 合计 30 分钟 — sum=30
+  ✓ StudySession 技能为词汇模块主技能
+  ✓ StudySession 轨道为通用英语
+  ✓ 汇总导入不产生逐词尝试 — attempts=0
+[3] 幂等重跑
+  ✓ 重跑不新增词条 — created=0
+  ✓ 重跑跳过 2 条会话 — skipped=2
+  ✓ 重跑不计时长 — minutes=0
+  ✓ 会话总数仍为 2
+[4] 词汇分配生成与重算
+  ✓ 生成一条词汇分配
+  ✓ 复习目标至少 1 — review=1
+  ✓ 同一天仍只有一条分配 — rows=1
+  ✓ 重算后预算为 60 — budget=60
+  ✓ 重算后是新的分配记录
+[5] 词汇维度延迟复测
+  ✓ 首次排 3 条延迟复测 — created=3
+  ✓ 复测间隔为隔日 / 7 天 / 30 天 — 2098-12-21,2098-12-27,2099-01-19
+  ✓ 复测类型为 DELAYED
+  ✓ 到期复测被新证据结清 1 条 — completed=1
+  ✓ 结清记录挂到新证据上 — status=DONE
+  ✓ 未来排期不提前结清
+[6] CSV 预览不写库
+  ✓ 预览识别 2 行 — total=2
+  ✓ 文件内重复被标记 — {"NEW":1,"DUPLICATE_IN_FILE":1,"EXISTS":0,"CONFLICT":0,"INVALID":0}
+  ✓ 预览前后词条数不变
+[7] 只读核对
+  ✓ 旧 VocabWord 未变化
+  ✓ 旧 VocabQuiz 未变化
+  ✓ 旧证据未被词汇复测改动 — evidence=2
+  ✓ PlanTask 未变化
+  ✓ 首个导入任务成功 — status=succeeded
+  ✓ 任务留下计数快照
+
+结果：40 通过，0 失败
+
+[1m[30m[46m RUN [49m[39m[22m [36mv4.1.12 [39m[90m/Users/bing/ielts-learning-os[39m
+
+ [32m✓[39m src/lib/actions/__tests__/tutor.integration.test.ts [2m([22m[2m5 tests[22m[2m)[22m[32m 172[2mms[22m[39m
+[90mstdout[2m | src/lib/actions/__tests__/diagnostics.integration.test.ts[2m > [22m[2mP0-6 诊断录音统一音频安全入口[2m > [22m[2mAttempt/Asset 事务失败时回滚数据库并清理本次物理文件
+[22m[39mprisma:error 
+Invalid `tx.diagnosticAsset.create()` invocation in
+/Users/bing/ielts-learning-os/src/lib/diagnostic/service.ts:653:34
+
+  650   },
+  651 });
+  652 if (storedAudio && validatedAudio) {
+→ 653   await tx.diagnosticAsset.create(
+Foreign key constraint violated on the foreign key
+
+ [32m✓[39m src/lib/actions/__tests__/diagnostics.integration.test.ts [2m([22m[2m11 tests[22m[2m)[22m[32m 258[2mms[22m[39m
+
+[2m Test Files [22m [1m[32m2 passed[39m[22m[90m (2)[39m
+[2m      Tests [22m [1m[32m16 passed[39m[22m[90m (16)[39m
+[2m   Start at [22m 08:13:04
+[2m   Duration [22m 1.24s[2m (transform 284ms, setup 0ms, import 1.59s, tests 430ms, environment 0ms)[22m
+
+exit:0

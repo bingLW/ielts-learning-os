@@ -2,6 +2,28 @@
 
 本项目采用手工维护的版本记录；每个条目只列已实际执行并验证的内容。
 
+## v2.7.4 — 2026-12-01（Provider 故障验证；NOT READY FOR FIRST USE）
+
+### Provider 边界与计量
+
+- 统一重试策略：`AI_MAX_RETRIES=1`（最多 2 次尝试），仅 TIMEOUT、NETWORK、RATE_LIMITED、SERVER_ERROR 可重试；退避取 `min(1000ms, Retry-After, 剩余总时限)`。
+- 新增全局 deadline（`AI_MAX_TOTAL_TIMEOUT_MS=45000`）与调用方 `AbortSignal`；总时限先行到期返回 `TIMEOUT`，调用方取消返回 `CANCELLED`。
+- 响应缺少 usage 时 Token 与成本写 `NULL`，不再用 0 或字符估算填充；新增 `AICallLog` 三列可空版本化迁移（checksum `6a069f2a…a87eff`）与独立安装脚本 `db:install:v274`。
+- Provider 配置缺失进入 `misconfigured` 模式，返回 `PRECONDITION` 并写 `BLOCKED` 日志，不回退 Mock。
+- 1–2 级提示泄漏答案在 Schema 持久化前拒绝，并补 Action 级回归。
+
+### 故障注入与验证
+
+- 新增 `c8-fault.integration.test.ts`：C8-01～C8-10 共 17 条本地 `ADAPTER_FAULT_INJECTION`，覆盖 TIMEOUT、429+Retry-After、5xx、非法 JSON、非法 schema、模型不可用、网络异常、空响应与鉴权失败。
+- 每场景断言无教学回合、证据或计划写入，原始作答保留，预算预占释放，日志脱敏，`requestId` 可区分。
+- C-Normal 真实 Provider：本轮未获授权，预检返回 `NOT_RUN`，0 次请求、0 费用；不得以本地注入或 v2.7.3 历史调用替代。
+
+### 回归与文档
+
+- 固定提交 `598f7aa`：Vitest 170 文件 / 2084 用例、Legacy E2E 31/37/40 + 16、Playwright 10/10（490.88 秒，0 unexpected / skipped / flaky）、生产构建与全量/生产依赖审计（0 漏洞）通过。
+- 新增审计、Smoke/Fault 报告、测试报告、发布检查单、发布报告、首次使用审批与 Runbook。
+- 总体保持 **NOT READY FOR FIRST USE**：Gate C 为 `DEGRADED`（C-Normal 未执行），且未批准 Offline Limited Mode。
+
 ## v2.7.3 — 2026-11-30（生产验证；NOT READY FOR FIRST USE）
 
 ### 依赖安全与 PDF.js 兼容

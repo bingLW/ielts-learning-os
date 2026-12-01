@@ -1,0 +1,58 @@
+# Gate E 2026-12-01T00:10:43Z HEAD 598f7aa
+
+> ielts-learning-os@2.7.4 test:migration:v274
+> node --test scripts/__tests__/v274-migration.test.mjs
+
+TAP version 13
+# Subtest: v2.7.4 迁移保留历史日志、外键与索引，支持 dry-run 和幂等
+ok 1 - v2.7.4 迁移保留历史日志、外键与索引，支持 dry-run 和幂等
+  ---
+  duration_ms: 336.078709
+  type: 'test'
+  ...
+# Subtest: v2.7.4 迁移拒绝真实库、远程 URL 和 checksum 漂移
+ok 2 - v2.7.4 迁移拒绝真实库、远程 URL 和 checksum 漂移
+  ---
+  duration_ms: 368.929916
+  type: 'test'
+  ...
+1..2
+# tests 2
+# suites 0
+# pass 2
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 765.771458
+migration-test-exit:0
+{
+  "ok": true,
+  "version": "v2.7.4",
+  "mode": "new",
+  "database": "/tmp/v274-install-1796083843.db",
+  "migration": {
+    "version": "v2.7.4",
+    "database": "/private/tmp/v274-install-1796083843.db",
+    "checksum": "6a069f2abfc9bc7d8ec4d975d8bedbad45d2537e345eae1dba15f2b919a87eff",
+    "backup": "/private/tmp/v274-install-1796083843.db.pre-v2.7.4-2026-12-01T00-10-45-534Z.db",
+    "ok": true,
+    "needsRebuild": false,
+    "integrity": "ok",
+    "foreignKeyViolations": 0,
+    "rowsBefore": 0,
+    "rowsAfter": 0,
+    "rowContentPreserved": true,
+    "definitionIssues": [],
+    "indexesPreserved": true,
+    "reportPath": "/private/tmp/v274-install-1796083843.db.v2.7.4-2026-12-01T00-10-45-534Z.json"
+  }
+}
+install-exit:0
+118
+11
+ok
+Parse error in 2nd command line argument: no such column: name
+  select name from AppMigration order by appliedAt;
+         ^--- error here
+117
