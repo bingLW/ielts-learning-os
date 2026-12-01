@@ -16,13 +16,13 @@
 
 - 新增 `c8-fault.integration.test.ts`：C8-01～C8-10 共 17 条本地 `ADAPTER_FAULT_INJECTION`，覆盖 TIMEOUT、429+Retry-After、5xx、非法 JSON、非法 schema、模型不可用、网络异常、空响应与鉴权失败。
 - 每场景断言无教学回合、证据或计划写入，原始作答保留，预算预占释放，日志脱敏，`requestId` 可区分。
-- C-Normal 真实 Provider：本轮未获授权，预检返回 `NOT_RUN`，0 次请求、0 费用；不得以本地注入或 v2.7.3 历史调用替代。
+- C-Normal 真实 Provider：2026-12-01 在项目所有者授权下补跑通过，写作/语法/规划 3 次调用均 HTTP 200（`C_NORMAL_PASS`），确认成本 0.002364 美元；另有 1 次 1600 Token 上限下的空响应，成本未知。真实库未写入。
 
 ### 回归与文档
 
 - 固定提交 `598f7aa`：Vitest 170 文件 / 2084 用例、Legacy E2E 31/37/40 + 16、Playwright 10/10（490.88 秒，0 unexpected / skipped / flaky）、生产构建与全量/生产依赖审计（0 漏洞）通过。
 - 新增审计、Smoke/Fault 报告、测试报告、发布检查单、发布报告、首次使用审批与 Runbook。
-- 总体保持 **NOT READY FOR FIRST USE**：Gate C 为 `DEGRADED`（C-Normal 未执行），且未批准 Offline Limited Mode。
+- 总体保持 **NOT READY FOR FIRST USE**：Gate C 已为 `C_PASS`；剩余阻断为真实 `prisma/dev.db` 未迁移，以及管理页 Base URL 含重复 `/chat/completions`、模型价格未登记。
 
 ## v2.7.3 — 2026-11-30（生产验证；NOT READY FOR FIRST USE）
 
